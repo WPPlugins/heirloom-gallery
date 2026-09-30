@@ -1,0 +1,163 @@
+/* Request Access Modal */
+#heirgapr-request-access-modal {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 9999;
+}
+
+#heirgapr-request-access-modal .modal-dialog {
+  width: 100%;
+  max-width: 500px;
+  margin: 0 auto;
+}
+
+#heirgapr-request-access-modal .modal-content {
+  background: white;
+  border-radius: 8px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.3);
+}
+
+#heirgapr-request-access-modal .modal-header {
+  padding: 16px 20px;
+  border-bottom: 1px solid #e5e7eb;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+#heirgapr-request-access-modal .modal-title {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 600;
+  color: #111827;
+}
+
+#heirgapr-request-access-modal .modal-close {
+  background: none;
+  border: none;
+  font-size: 24px;
+  cursor: pointer;
+  color: #6b7280;
+  padding: 0;
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#heirgapr-request-access-modal .modal-close:hover {
+  color: #111827;
+}
+
+#heirgapr-request-access-modal .modal-body {
+  padding: 20px;
+}
+
+#heirgapr-request-access-modal .modal-footer {
+  padding: 12px 20px 16px;
+  border-top: 1px solid #e5e7eb;
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+#heirgapr-request-access-modal .btn {
+  padding: 8px 16px;
+  border-radius: 4px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  border: none;
+}
+
+#heirgapr-request-access-modal .btn-primary {
+  background-color: #3b82f6;
+  color: white;
+}
+
+#heirgapr-request-access-modal .btn-primary:hover {
+  background-color: #2563eb;
+}
+
+#heirgapr-request-access-modal .btn-outline-secondary {
+  background-color: white;
+  color: #6b7280;
+  border: 1px solid #d1d5db;
+}
+
+#heirgapr-request-access-modal .btn-outline-secondary:hover {
+  background-color: #f9fafb;
+}
+
+/* Login Prompt Container */
+.login-prompt-container {
+  padding: 40px 20px;
+  text-align: center;
+  background: linear-gradient(135deg, #f3f4f6 0%, #e5e7eb 100%);
+  border-radius: 8px;
+  max-width: 400px;
+  margin: 40px auto;
+}
+
+.login-prompt-icon {
+  font-size: 48px;
+  margin-bottom: 16px;
+}
+
+.login-prompt-title {
+  font-size: 24px;
+  font-weight: 600;
+  color: #111827;
+  margin: 0 0 12px 0;
+}
+
+.login-prompt-description {
+  font-size: 16px;
+  color: #6b7280;
+  margin-bottom: 24px;
+}
+
+.login-prompt-actions {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.login-prompt-actions .btn {
+  padding: 10px 20px;
+  border-radius: 4px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  border: none;
+  text-decoration: none;
+  display: inline-block;
+}
+
+.login-prompt-actions .btn-primary {
+  background-color: #3b82f6;
+  color: white;
+}
+
+.login-prompt-actions .btn-primary:hover {
+  background-color: #2563eb;
+}
+
+.login-prompt-actions .btn-outline-secondary {
+  background-color: white;
+  color: #6b7280;
+  border: 1px solid #d1d5db;
+}
+
+.login-prompt-actions .btn-outline-secondary:hover {
+  background-color: #f9fafb;
+}

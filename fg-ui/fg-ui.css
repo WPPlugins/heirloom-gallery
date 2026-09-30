@@ -1,0 +1,1545 @@
+/* =======================
+   CSS Layer Architecture
+   ======================= */
+@layer reset, base, utilities;
+
+@layer reset {
+  /* =======================
+     Element Resets - Normalize across themes
+     ======================= */
+
+  /* Table reset - prevent theme styles from interfering */
+  /* Scoped to Gallery Manager and Gallery Display only */
+  .heirgapr-admin-dashboard table,
+  #heirgapr-app table {
+    border-collapse: collapse;
+    border-spacing: 0;
+    width: 100%;
+    max-width: 100%;
+    background-color: transparent;
+    margin: 0;
+  }
+
+  .heirgapr-admin-dashboard thead,
+  #heirgapr-app thead {
+    display: table-header-group;
+    vertical-align: middle;
+    border-color: inherit;
+  }
+
+  .heirgapr-admin-dashboard tbody,
+  #heirgapr-app tbody {
+    display: table-row-group;
+    vertical-align: middle;
+    border-color: inherit;
+  }
+
+  .heirgapr-admin-dashboard tfoot,
+  #heirgapr-app tfoot {
+    display: table-footer-group;
+    vertical-align: middle;
+    border-color: inherit;
+  }
+
+  .heirgapr-admin-dashboard tr,
+  #heirgapr-app tr {
+    display: table-row;
+    vertical-align: inherit;
+    border-color: inherit;
+    margin: 0;
+    padding: 0;
+  }
+
+  .heirgapr-admin-dashboard th,
+  .heirgapr-admin-dashboard td,
+  #heirgapr-app th,
+  #heirgapr-app td {
+    padding: 0;
+    vertical-align: top;
+    border-top: 0;
+    border-right: 0;
+    border-bottom: 0;
+    border-left: 0;
+    text-align: left;
+    background-color: transparent;
+    margin: 0;
+  }
+
+  .heirgapr-admin-dashboard th,
+  #heirgapr-app th {
+    font-weight: 600;
+    text-align: left;
+  }
+}
+
+@layer base {
+.heirloom-ui .container {
+  width: 100%;
+  margin-left: auto;
+  margin-right: auto;
+  padding-left: 0.75rem;
+  padding-right: 0.75rem;
+}
+
+.heirloom-ui .row {
+  display: flex;
+  flex-wrap: wrap;
+  margin-left: -0.75rem;
+  margin-right: -0.75rem;
+}
+
+.heirloom-ui [class*="col-"] {
+  flex-shrink: 0;
+  width: 100%;
+  max-width: 100%;
+  padding-left: 0.75rem;
+  padding-right: 0.75rem;
+  box-sizing: border-box;
+}
+
+/* Full width columns */
+.heirloom-ui .col-12 {
+  flex: 0 0 100%;
+}
+
+/* Gap utilities */
+.heirloom-ui .g-2 {
+  gap: 0.5rem;
+}
+
+.heirloom-ui .g-3 {
+  gap: 1rem;
+}
+
+.heirloom-ui .w-100 {
+  width: 100%;
+}
+
+/* Responsive - Tablet and up (768px+) */
+@media (min-width: 768px) {
+  .heirloom-ui .col-md-6 {
+    flex: 0 0 50%;
+    max-width: 50%;
+  }
+}
+
+/* Responsive - Desktop and up (992px+) */
+@media (min-width: 992px) {
+  .heirloom-ui .col-lg-2 {
+    flex: 0 0 16.666667%;
+    max-width: 16.666667%;
+  }
+  
+  .heirloom-ui .col-lg-3 {
+    flex: 0 0 25%;
+    max-width: 25%;
+  }
+  
+  .heirloom-ui .col-lg-4 {
+    flex: 0 0 33.333333%;
+    max-width: 33.333333%;
+  }
+}
+
+/* =======================
+   Container Queries (Modern Responsive)
+   ======================= */
+/* Toolbar uses container queries for true responsiveness */
+.heirgapr-toolbar {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 1rem;
+  width: 100%;
+}
+
+.heirgapr-filter {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.heirgapr-filter label {
+  display: block;
+  margin-bottom: 0.5rem;
+  font-weight: 500;
+  color: #212529;
+  font-size: 0.875rem;
+}
+
+.heirgapr-filter select,
+.heirgapr-filter input {
+  display: block;
+  width: 100%;
+  padding: 0.375rem 0.75rem;
+  font-size: 1rem;
+  line-height: 1.5;
+  color: #212529;
+  background-color: #fff;
+  border: 1px solid #dee2e6;
+  border-radius: 0.25rem;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease-in-out, box-shadow 0.15s ease-in-out;
+}
+
+.heirgapr-filter select:focus,
+.heirgapr-filter input:focus {
+  border-color: #0d6efd;
+  outline: none;
+  box-shadow: 0 0 0 0.2rem rgba(13, 110, 253, 0.25);
+}
+
+/* Adjust spacing for narrower containers */
+@container (max-width: 400px) {
+  .heirgapr-toolbar {
+    grid-template-columns: 1fr;
+    gap: 0.75rem;
+  }
+}
+
+/* Adjust spacing for larger containers */
+@container (min-width: 800px) {
+  .heirgapr-toolbar {
+    gap: 1.5rem;
+  }
+}
+
+/* =======================
+   Buttons
+   ======================= */
+.btn {
+  display: inline-block;
+  font-weight: 500;
+  text-align: center;
+  vertical-align: middle;
+  user-select: none;
+  padding: 0.375rem 0.75rem;
+  font-size: 1rem;
+  line-height: 1.5;
+  border-radius: 0.25rem;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: all 0.15s ease-in-out;
+  text-decoration: none;
+}
+
+.btn:disabled,
+.btn[disabled] {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+/* Primary Button */
+.btn-primary {
+  color: #fff;
+  background-color: #0d6efd;
+  border-color: #0d6efd;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background-color: #0b5ed7;
+  border-color: #0a58ca;
+}
+
+.btn-primary:active:not(:disabled) {
+  background-color: #0a58ca;
+  border-color: #0a3622;
+}
+
+/* Secondary Button */
+.btn-secondary {
+  color: #fff;
+  background-color: #6c757d;
+  border-color: #6c757d;
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background-color: #5c636a;
+  border-color: #565e64;
+}
+
+.btn-secondary:active:not(:disabled) {
+  background-color: #565e64;
+  border-color: #4e555b;
+}
+
+/* Outline Secondary Button */
+.btn-outline-secondary {
+  color: #6c757d;
+  background-color: #fff;
+  border-color: #6c757d;
+}
+
+.btn-outline-secondary:hover:not(:disabled) {
+  color: #fff;
+  background-color: #6c757d;
+  border-color: #6c757d;
+}
+
+.btn-outline-secondary:active:not(:disabled) {
+  background-color: #5c636a;
+  border-color: #565e64;
+}
+
+/* Outline Primary Button */
+a.btn-outline-primary {
+    color: #0d6efd !important;
+    background-color: #fff !important;
+    border-color: #0d6efd !important;
+}
+
+.btn-outline-primary:hover:not(:disabled) {
+  color: #fff !important;
+  background-color: #0d6efd !important;
+  border-color: #0d6efd !important;
+}
+
+/* Danger Button */
+.btn-danger {
+  color: #fff;
+  background-color: #dc3545;
+  border-color: #dc3545;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background-color: #bb2d3b;
+  border-color: #b02a37;
+}
+
+.btn-danger:active:not(:disabled) {
+  background-color: #a02834;
+  border-color: #9c2c31;
+}
+
+/* Button Sizes */
+.btn-sm {
+  padding: 0.25rem 0.5rem;
+  font-size: 0.875rem;
+}
+
+.btn-lg {
+  padding: 0.5rem 1rem;
+  font-size: 1.25rem;
+}
+
+/* Scoped button styles for heirloom-ui container (for consistency) */
+.heirloom-ui .btn {
+  display: inline-block;
+  font-weight: 500;
+  text-align: center;
+  vertical-align: middle;
+  user-select: none;
+  padding: 0.375rem 0.75rem;
+  font-size: 1rem;
+  line-height: 1.5;
+  border-radius: 0.25rem;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: all 0.15s ease-in-out;
+  text-decoration: none;
+}
+
+.heirloom-ui .btn:disabled,
+.heirloom-ui .btn[disabled] {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.heirloom-ui .btn-primary {
+  color: #fff;
+  background-color: #0d6efd;
+  border-color: #0d6efd;
+}
+
+.heirloom-ui .btn-primary:hover:not(:disabled) {
+  background-color: #0b5ed7;
+  border-color: #0a58ca;
+}
+
+.heirloom-ui .btn-primary:active:not(:disabled) {
+  background-color: #0a58ca;
+  border-color: #0a3622;
+}
+
+.heirloom-ui .btn-secondary {
+  color: #fff;
+  background-color: #6c757d;
+  border-color: #6c757d;
+}
+
+.heirloom-ui .btn-secondary:hover:not(:disabled) {
+  background-color: #5c636a;
+  border-color: #565e64;
+}
+
+.heirloom-ui .btn-secondary:active:not(:disabled) {
+  background-color: #565e64;
+  border-color: #4e555b;
+}
+
+.heirloom-ui .btn-outline-secondary {
+  color: #6c757d;
+  background-color: #fff;
+  border-color: #6c757d;
+}
+
+.heirloom-ui .btn-outline-secondary:hover:not(:disabled) {
+  color: #fff;
+  background-color: #6c757d;
+  border-color: #6c757d;
+}
+
+.heirloom-ui .btn-outline-secondary:active:not(:disabled) {
+  background-color: #5c636a;
+  border-color: #565e64;
+}
+
+.heirloom-ui .btn-outline-primary {
+  color: #0d6efd;
+  background-color: #fff;
+  border-color: #0d6efd;
+}
+
+.heirloom-ui .btn-outline-primary:hover:not(:disabled) {
+  color: #fff;
+  background-color: #0d6efd;
+  border-color: #0d6efd;
+}
+
+.heirloom-ui .btn-danger {
+  color: #fff;
+  background-color: #dc3545;
+  border-color: #dc3545;
+}
+
+.heirloom-ui .btn-danger:hover:not(:disabled) {
+  background-color: #bb2d3b;
+  border-color: #b02a37;
+}
+
+.heirloom-ui .btn-danger:active:not(:disabled) {
+  background-color: #a02834;
+  border-color: #9c2c31;
+}
+
+.heirloom-ui .btn-sm {
+  padding: 0.25rem 0.5rem;
+  font-size: 0.875rem;
+}
+
+.heirloom-ui .btn-lg {
+  padding: 0.5rem 1rem;
+  font-size: 1.25rem;
+}
+
+/* =======================
+   Form Elements
+   ======================= */
+.heirloom-ui input[type="text"],
+.heirloom-ui input[type="date"],
+.heirloom-ui input[type="email"],
+.heirloom-ui input[type="number"],
+.heirloom-ui input[type="range"],
+.heirloom-ui input[type="search"],
+.heirloom-ui select,
+.heirloom-ui textarea {
+  display: block;
+  width: 100%;
+  padding: 5px 0.75rem 5px;
+  font-size: 1rem;
+  line-height: 1.5;
+  color: #212529;
+  background-color: #fff;
+  border: 1px solid #ccc;
+  border-radius: 0.25rem;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease-in-out, box-shadow 0.15s ease-in-out;
+}
+
+.heirloom-ui input[type="text"]:focus,
+.heirloom-ui input[type="date"]:focus,
+.heirloom-ui input[type="email"]:focus,
+.heirloom-ui input[type="number"]:focus,
+.heirloom-ui input[type="search"]:focus,
+.heirloom-ui select:focus,
+.heirloom-ui textarea:focus {
+  border-color: #0d6efd;
+  outline: none;
+  box-shadow: 0 0 0 0.2rem rgba(13, 110, 253, 0.25);
+}
+
+/* Error state for form inputs */
+.heirloom-ui input[type="text"].is-invalid,
+.heirloom-ui input[type="date"].is-invalid,
+.heirloom-ui input[type="email"].is-invalid,
+.heirloom-ui input[type="number"].is-invalid,
+.heirloom-ui input[type="search"].is-invalid,
+.heirloom-ui select.is-invalid,
+.heirloom-ui textarea.is-invalid {
+  border-color: #dc2626;
+  background-color: #fef2f2;
+}
+
+.heirloom-ui input[type="text"].is-invalid:focus,
+.heirloom-ui input[type="date"].is-invalid:focus,
+.heirloom-ui input[type="email"].is-invalid:focus,
+.heirloom-ui input[type="number"].is-invalid:focus,
+.heirloom-ui input[type="search"].is-invalid:focus,
+.heirloom-ui select.is-invalid:focus,
+.heirloom-ui textarea.is-invalid:focus {
+  border-color: #dc2626;
+  box-shadow: 0 0 0 0.2rem rgba(220, 38, 38, 0.25);
+}
+
+.heirloom-ui input[type="range"] {
+  display: block;
+  width: 100%;
+  height: 0.5rem;
+  border: none;
+  background: #dee2e6;
+  border-radius: 0.25rem;
+  padding: 0;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.heirloom-ui input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 50%;
+  background: #0d6efd;
+  cursor: pointer;
+}
+
+.heirloom-ui input[type="range"]::-moz-range-thumb {
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 50%;
+  background: #0d6efd;
+  cursor: pointer;
+  border: none;
+}
+
+.heirloom-ui label {
+  display: block;
+  margin-bottom: 0.5rem;
+  font-weight: 500;
+  color: #212529;
+}
+
+/* Form group wrapper for organized field layouts */
+.heirloom-ui .form-group {
+  margin-bottom: 1rem;
+  display: flex;
+  flex-direction: column;
+}
+
+.heirloom-ui .form-group:last-child {
+  margin-bottom: 0;
+}
+
+.heirloom-ui .form-group label {
+  margin-bottom: 0.375rem;
+  font-size: 0.9375rem;
+  font-weight: 500;
+}
+
+.heirloom-ui .form-group small {
+  margin-top: 0.375rem;
+  font-size: 0.8125rem;
+  color: #6c757d;
+}
+
+/* Input wrapper for date fields and similar */
+.heirloom-ui .form-group input[type="text"],
+.heirloom-ui .form-group input[type="date"],
+.heirloom-ui .form-group input[type="email"],
+.heirloom-ui .form-group input[type="number"],
+.heirloom-ui .form-group input[type="search"],
+.heirloom-ui .form-group select,
+.heirloom-ui .form-group textarea {
+  margin: 0;
+}
+
+/* =======================
+   Toasts
+   ======================= */
+.heirloom-ui-toasts {
+  position: fixed;
+  top: 1rem;
+  right: 1rem;
+  z-index: 10001;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  max-width: 400px;
+  pointer-events: none;
+}
+
+.heirloom-ui-toasts .toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  min-width: 280px;
+  padding: 1rem;
+  background-color: rgba(0, 0, 0, 0.85);
+  color: #fff;
+  border-radius: 0.25rem;
+  opacity: 0;
+  transform: translateX(420px);
+  transition: opacity 0.3s ease, transform 0.3s ease;
+}
+
+.heirloom-ui-toasts .toast.show {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.heirloom-ui-toasts .toast.hide {
+  opacity: 0;
+  transform: translateX(420px);
+}
+
+.heirloom-ui-toasts .toast-body {
+  flex: 1;
+  font-size: 0.95rem;
+}
+
+.heirloom-ui-toasts .toast-close {
+  background: transparent;
+  border: none;
+  color: #fff;
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+  opacity: 0.7;
+  transition: opacity 0.15s ease;
+}
+
+.heirloom-ui-toasts .toast-close:hover {
+  opacity: 1;
+}
+
+/* Explicit button styling for toasts - override all theme defaults */
+.heirloom-ui-toasts button,
+.heirloom-ui-toasts .btn,
+.heirloom-ui-toasts input[type="button"],
+.heirloom-ui-toasts input[type="submit"],
+.heirloom-ui-toasts input[type="reset"] {
+  background-color: transparent !important;
+  background-image: none !important;
+  border: none !important;
+  box-shadow: none !important;
+  color: #fff !important;
+  font-family: inherit !important;
+  font-size: inherit !important;
+  font-weight: inherit !important;
+  line-height: inherit !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  cursor: pointer !important;
+  text-decoration: none !important;
+  text-shadow: none !important;
+  opacity: 0.7;
+  transition: opacity 0.15s ease;
+}
+
+.heirloom-ui-toasts button:hover,
+.heirloom-ui-toasts .btn:hover,
+.heirloom-ui-toasts input[type="button"]:hover,
+.heirloom-ui-toasts input[type="submit"]:hover,
+.heirloom-ui-toasts input[type="reset"]:hover {
+  opacity: 1 !important;
+}
+
+/* =======================
+   Modals
+   ======================= */
+.heirloom-ui .modal {
+  display: none;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1050;
+  background-color: rgba(0, 0, 0, 0.5);
+  overflow: auto;
+  justify-content: center;
+  align-items: center;
+  padding: 1rem;
+}
+
+.heirloom-ui .modal.show {
+  display: flex;
+}
+
+.heirloom-ui .modal-dialog {
+  max-width: 500px;
+  margin: auto;
+  width: 100%;
+}
+
+.heirloom-ui .modal-content {
+  background-color: #fff;
+  border-radius: 0.3rem;
+  box-shadow: 0 0.5rem 1rem rgba(0, 0, 0, 0.15);
+  overflow: hidden;
+  width: 100%;
+}
+
+.heirloom-ui .modal-header,
+.heirloom-ui .modal-body,
+.heirloom-ui .modal-footer {
+  padding: 1rem;
+}
+
+.heirloom-ui .modal-header {
+  border-bottom: 1px solid #dee2e6;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-weight: 500;
+  font-size: 1.25rem;
+}
+
+.heirloom-ui .modal-footer {
+  border-top: 1px solid #dee2e6;
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.heirloom-ui .btn-close {
+  background: transparent;
+  border: none;
+  font-size: 1.5rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+  opacity: 0.5;
+  transition: opacity 0.15s ease;
+}
+
+.heirloom-ui .btn-close:hover {
+  opacity: 0.75;
+}
+
+/* =======================
+   Text Utilities
+   ======================= */
+.heirloom-ui .text-danger {
+  color: #dc3545;
+}
+
+.heirloom-ui .text-success {
+  color: #198754;
+}
+
+.heirloom-ui .text-warning {
+  color: #ffc107;
+}
+
+.heirloom-ui .text-info {
+  color: #0dcaf0;
+}
+
+.heirloom-ui .text-muted {
+  color: #6c757d;
+}
+
+/* =======================
+   Spacing Utilities
+   ======================= */
+.heirloom-ui .me-auto {
+  margin-right: auto;
+}
+
+/* =======================
+   Tab System
+   ======================= */
+.heirloom-ui .nav {
+  display: flex;
+  flex-wrap: wrap;
+  list-style: none;
+  padding-left: 0;
+  margin-bottom: 0;
+  gap: 0;
+}
+
+.heirloom-ui .nav-tabs {
+  border-bottom: 2px solid #e5e7eb;
+}
+
+.heirloom-ui .nav-item {
+  display: block;
+}
+
+.heirloom-ui .nav-link {
+  display: inline-block;
+  padding: 0.5rem 1rem;
+  background: transparent;
+  border: none;
+  border-bottom: 3px solid transparent;
+  color: #6c757d;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease-in-out;
+}
+
+.heirloom-ui .nav-link:hover {
+  color: #495057;
+}
+
+.heirloom-ui .nav-link.active {
+  color: #0d6efd;
+  border-bottom-color: #0d6efd;
+}
+
+.heirloom-ui .tab-content {
+  display: flex;
+  flex-direction: column;
+}
+
+.heirloom-ui .tab-pane {
+  display: none;
+}
+
+.heirloom-ui .tab-pane.show,
+.heirloom-ui .tab-pane.active {
+  display: block;
+}
+
+.heirloom-ui .tab-pane.fade {
+  transition: opacity 0.15s linear;
+  opacity: 0;
+}
+
+.heirloom-ui .tab-pane.fade.show {
+  opacity: 1;
+}
+
+/* =======================
+   Dashboard Tab System (not scoped to .heirloom-ui)
+   ======================= */
+/* Tab navigation - works with nav-tabs and heirgapr-nav-link classes */
+.nav-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  list-style: none;
+  padding-left: 0;
+  margin-bottom: 0;
+  gap: 0;
+  border-bottom: 2px solid #e5e7eb;
+}
+
+.heirgapr-nav-item {
+  display: block;
+  margin: 0;
+}
+
+.heirgapr-nav-link {
+  display: inline-block;
+  padding: 0.75rem 1.25rem;
+  background: transparent;
+  border: none;
+  border-bottom: 3px solid transparent;
+  color: #6c757d;
+  font-weight: 600;
+  font-size: 0.95rem;
+  cursor: pointer;
+  transition: all 0.2s ease-in-out;
+  white-space: nowrap;
+}
+
+.heirgapr-nav-link:hover:not(.active) {
+  color: #495057;
+  border-bottom-color: #dee2e6;
+}
+
+.heirgapr-nav-link.active {
+  color: #0d6efd;
+  border-bottom-color: #0d6efd;
+  background-color: transparent;
+}
+
+/* Tab content panes */
+.tab-content {
+  display: flex;
+  flex-direction: column;
+}
+
+.tab-pane {
+  display: none;
+  flex: 1;
+}
+
+.tab-pane.show,
+.tab-pane.active {
+  display: block;
+}
+
+.tab-pane.fade {
+  transition: opacity 0.3s ease-in-out;
+  opacity: 0;
+}
+
+.tab-pane.fade.show {
+  opacity: 1;
+}
+
+/* =======================
+   Utility Classes
+   ======================= */
+.heirgapr-field.heirgapr-hidden,
+.heirgapr-field label.heirgapr-hidden,
+.heirgapr-hidden {
+  display: none;
+}
+/* =======================
+   Modal Dialog Styling
+   ======================= */
+.heirloom-ui.modal-wrapper {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 11000;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 1rem;
+  background-color: rgba(0, 0, 0, 0.5);
+}
+
+.heirloom-ui.modal-wrapper .modal-dialog {
+  max-width: 500px;
+  margin: auto;
+  width: 100%;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.heirloom-ui.modal-wrapper .modal-content {
+  background: white;
+  border-radius: 0.5rem;
+  box-shadow: 0 0.5rem 2rem rgba(0, 0, 0, 0.15);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
+}
+
+.heirloom-ui.modal-wrapper .modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 1.25rem;
+  border-bottom: 1px solid #e5e7eb;
+  background-color: #f9fafb;
+}
+
+.heirloom-ui .heirgapr-field-lock-icon {
+  font-size: 1.2rem;
+  opacity: 0.6;
+  cursor: help;
+  transition: opacity 0.2s ease;
+  line-height: 1;
+  margin-left: 0.5rem;
+  display: inline-block;
+}
+
+.heirloom-ui .heirgapr-field-lock-icon:hover {
+  opacity: 1;
+}
+
+.heirloom-ui.modal-wrapper .modal-title {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: #212529;
+}
+
+.heirloom-ui.modal-wrapper .modal-close {
+  background: transparent;
+  border: none;
+  font-size: 1.5rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+  opacity: 0.5;
+  transition: opacity 0.15s ease;
+}
+
+.heirloom-ui.modal-wrapper .modal-close:hover {
+  opacity: 1;
+}
+
+.heirloom-ui.modal-wrapper .modal-body {
+  padding: 1.5rem;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.heirloom-ui.modal-wrapper .modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  padding: 1rem 1.25rem;
+  border-top: 1px solid #e5e7eb;
+  background-color: #f9fafb;
+}
+
+.heirloom-ui.modal-wrapper .modal-footer button {
+  padding: 0.5rem 1rem;
+  border-radius: 0.25rem;
+  border: 1px solid #dee2e6;
+  background-color: white;
+  color: #212529;
+  font-size: 0.875rem;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.heirloom-ui.modal-wrapper .modal-footer button:hover {
+  background-color: #6c757d;
+  border-color: #6c757d;
+  color: #fff;
+}
+
+.heirloom-ui.modal-wrapper .modal-footer .btn-primary {
+  background-color: #0d6efd;
+  color: white;
+  border-color: #0d6efd;
+}
+
+.heirloom-ui.modal-wrapper .modal-footer .btn-primary:hover {
+  background-color: #0b5ed7;
+  border-color: #0a58ca;
+}
+
+.heirloom-ui.modal-wrapper .modal-footer .btn-danger {
+  background-color: #dc3545;
+  border-color: #dc3545;
+  color: #fff;
+}
+
+.heirloom-ui.modal-wrapper .modal-footer .btn-danger:hover {
+  background-color: #bb2d3b;
+  border-color: #b02a37;
+  color: #fff;
+}
+
+/* Confirm dialogs appear above other modals */
+#heirgapr-confirm-modal-wrapper {
+  z-index: 11001 !important;
+}
+
+/* =======================
+   Modal & Dialog
+   ======================= */
+.modal-overlay {
+  display: none;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.5);
+  z-index: 9999;
+  align-items: center;
+  justify-content: center;
+}
+
+.modal-overlay.show {
+  display: flex;
+}
+
+.modal-container {
+  background: white;
+  padding: 2rem;
+  border-radius: 0.5rem;
+  max-width: 400px;
+  width: 90%;
+  max-height: 90vh;
+  overflow-y: auto;
+  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+  position: relative;
+}
+
+.modal-title {
+  margin: 0 0 1rem 0;
+  color: #212529;
+  text-align: center;
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+
+.modal-description {
+  color: #666;
+  margin: 0 0 1.5rem 0;
+  font-size: 0.95rem;
+  text-align: center;
+}
+
+.modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.modal-form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.modal-form-label {
+  display: block;
+  font-weight: 500;
+  color: #212529;
+}
+
+.modal-form-input {
+  width: 100%;
+  padding: 0.375rem 0.75rem;
+  border: 1px solid #dee2e6;
+  border-radius: 0.25rem;
+  box-sizing: border-box;
+  font-size: 1rem;
+  font-family: inherit;
+  transition: border-color 0.15s ease-in-out;
+}
+
+.modal-form-input:focus {
+  border-color: #0d6efd;
+  outline: none;
+  box-shadow: 0 0 0 0.2rem rgba(13, 110, 253, 0.25);
+}
+
+.modal-form-input.error {
+  border-color: #dc3545;
+}
+
+.modal-form-input.is-invalid {
+  border-color: #dc3545;
+}
+
+.modal-form-input.is-invalid:focus {
+  border-color: #dc3545;
+  outline: none;
+  box-shadow: 0 0 0 0.2rem rgba(220, 53, 69, 0.25);
+}
+
+.modal-form-actions {
+  display: flex;
+  gap: 0.75rem;
+}
+
+.modal-form-actions .btn {
+  flex: 1;
+}
+
+.modal-message {
+  margin-top: 1rem;
+  padding: 0.75rem;
+  border-radius: 0.25rem;
+  text-align: center;
+  font-size: 0.95rem;
+  display: none;
+}
+
+.modal-message.show {
+  display: block;
+}
+
+.modal-message.success {
+  background-color: #d4edda;
+  color: #155724;
+  border: 1px solid #c3e6cb;
+}
+
+.modal-message.error {
+  background-color: #f8d7da;
+  color: #721c24;
+  border: 1px solid #f5c6cb;
+}
+
+.heirgapr-modal-close {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  background: none;
+  border: none;
+  font-size: 1.75rem;
+  color: #666;
+  cursor: pointer;
+  padding: 0.25rem 0.5rem;
+  line-height: 1;
+  transition: color 0.15s ease-in-out;
+}
+
+.heirgapr-modal-close:hover {
+  color: #000;
+}
+
+.heirgapr-modal-close:focus {
+  outline: 2px solid #0d6efd;
+  outline-offset: 2px;
+}
+
+/* =======================
+   Login Prompt
+   ======================= */
+.login-prompt-container {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 400px;
+  text-align: center;
+  padding: 2.5rem 1.25rem;
+}
+
+.login-prompt-icon {
+  font-size: 4rem;
+  margin-bottom: 1.25rem;
+}
+
+.login-prompt-title {
+  margin: 0 0 0.625rem 0;
+  color: #333;
+  font-size: 1.75rem;
+  font-weight: 600;
+}
+
+.login-prompt-description {
+  margin: 0 0 1.25rem 0;
+  color: #666;
+  font-size: 0.95rem;
+}
+
+.login-prompt-actions {
+  display: flex;
+  gap: 0.625rem;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.login-prompt-actions .btn {
+  padding: 0.625rem 1.25rem;
+  text-decoration: none;
+  display: inline-block;
+  font-weight: 500;
+  border-radius: 0.25rem;
+}
+
+/* =======================
+   Admin Error Messages
+   ======================= */
+.admin-error {
+  max-width: 600px;
+  margin: 2.5rem auto;
+  padding: 1.875rem;
+  background: #fff;
+  border: 1px solid #ddd;
+  border-radius: 0.5rem;
+  text-align: center;
+}
+
+.admin-error-title {
+  color: #d63638;
+  margin-bottom: 1rem;
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+
+/* User delete button styling - matches heirgapr-list-item-actions buttons */
+.user-delete-btn {
+  border: 1px solid #bbb !important;
+  background: #e8e8e8 !important;
+  color: #333 !important;
+  font-size: 16px !important;
+  cursor: pointer !important;
+  padding: 6px 8px !important;
+  border-radius: 4px !important;
+  transition: all 0.15s ease !important;
+}
+
+.user-delete-btn:hover {
+  background-color: #d0d0d0 !important;
+  border-color: #999 !important;
+}
+
+.admin-error-message {
+  margin-bottom: 1.25rem;
+  color: #666;
+}
+
+/* =======================
+   Utility Classes
+   ======================= */
+.flex-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gap-1 {
+  gap: 0.625rem;
+}
+
+.gap-2 {
+  gap: 1rem;
+}
+
+.gap-3 {
+  gap: 1.5rem;
+}
+
+/* Toggle Switch Styling */
+.heirgapr-toggle {
+  position: relative;
+  display: inline-block;
+  width: 44px;
+  height: 24px;
+}
+
+.heirgapr-toggle-input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.heirgapr-toggle-slider {
+  position: absolute;
+  cursor: pointer;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: #ccc;
+  transition: 0.3s;
+  border-radius: 24px;
+}
+
+.heirgapr-toggle-slider:before {
+  position: absolute;
+  content: "";
+  height: 18px;
+  width: 18px;
+  left: 3px;
+  bottom: 3px;
+  background-color: white;
+  transition: 0.3s;
+  border-radius: 50%;
+}
+
+.heirgapr-toggle-input:checked + .heirgapr-toggle-slider {
+  background-color: #10b981;
+}
+
+.heirgapr-toggle-input:checked + .heirgapr-toggle-slider:before {
+  transform: translateX(20px);
+}
+
+/* Ensure request access modal takes full viewport */
+#heirgapr-request-access-modal {
+  max-width: 100% !important;
+  margin: 0 !important;
+  padding: 1rem !important;
+  width: 100vw !important;
+  height: 100vh !important;
+}
+
+/* =======================
+   Avatar Placeholders
+   ======================= */
+.heirgapr-avatar-placeholder {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  flex-shrink: 0;
+  font-size: 12px;
+}
+
+.heirgapr-avatar-placeholder--single-initial {
+  font-size: 16px;
+}
+
+.heirgapr-avatar-placeholder--large {
+  width: 60px;
+  height: 60px;
+  font-size: 24px;
+}
+
+.heirgapr-avatar-placeholder--large.heirgapr-avatar-placeholder--single-initial {
+  font-size: 24px;
+}
+
+.heirgapr-avatar-placeholder--large.heirgapr-avatar-placeholder--double-initial {
+  font-size: 14px;
+}
+
+/* =======================
+   Modal Form Fields
+   ======================= */
+
+/* Standard text input */
+.heirgapr-input {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  font-size: 14px;
+  box-sizing: border-box;
+  font-family: inherit;
+}
+
+.heirgapr-input:focus {
+  outline: none;
+  border-color: #0d6efd;
+  box-shadow: 0 0 0 3px rgba(13, 110, 253, 0.1);
+}
+
+/* Textarea */
+.heirgapr-textarea {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  font-size: 14px;
+  box-sizing: border-box;
+  font-family: inherit;
+  resize: vertical;
+}
+
+.heirgapr-textarea:focus {
+  outline: none;
+  border-color: #0d6efd;
+  box-shadow: 0 0 0 3px rgba(13, 110, 253, 0.1);
+}
+
+/* Select dropdown */
+.heirgapr-select {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  font-size: 14px;
+  box-sizing: border-box;
+  font-family: inherit;
+  background-color: white;
+}
+
+.heirgapr-select:focus {
+  outline: none;
+  border-color: #0d6efd;
+  box-shadow: 0 0 0 3px rgba(13, 110, 253, 0.1);
+}
+
+/* Read-only field display (for trash mode) */
+.heirgapr-field-static {
+  font-size: 14px;
+  color: #333;
+  padding: 8px;
+  background: #f9f9f9;
+  border-radius: 4px;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  min-height: 60px;
+}
+
+/* Field separator */
+.heirgapr-field-separator {
+  border-top: 1px solid #e0e0e0;
+  margin: 12px 0;
+}
+
+/* Modal title display */
+.heirgapr-modal-title-display {
+  margin: 8px 0 0 0;
+  font-weight: 500;
+  font-size: 18px;
+}
+
+/* Date tab container */
+.heirgapr-date-tabs {
+  display: inline-flex;
+  border: 1px solid #cecece;
+  border-radius: 4px;
+  background: #f8f9fa;
+  padding: 2px;
+  margin-bottom: 12px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+/* Date tab button */
+.heirgapr-date-tab {
+  flex: 1;
+  padding: 10px 12px;
+  background: transparent;
+  color: #0d6efd;
+  border: none;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 500;
+  transition: all 0.2s ease;
+  border-radius: 2px;
+}
+
+.heirgapr-date-tab.heirgapr-date-tab-active {
+  background: #0d6efd;
+  color: white;
+}
+
+/* Date section */
+.heirgapr-date-section {
+  display: none;
+}
+
+.heirgapr-date-section.heirgapr-visible {
+  display: block;
+}
+
+/* Helper text */
+.heirgapr-helper-text {
+  color: #999;
+  margin-top: 5px;
+  display: block;
+  font-size: 12px;
+}
+
+.heirgapr-helper-text.full-date {
+  margin-top: 8px;
+}
+
+/* Caption history */
+.heirgapr-caption-history-section {
+  display: none;
+}
+
+.heirgapr-caption-history-section.heirgapr-visible {
+  display: block;
+}
+
+.heirgapr-caption-history-details summary {
+  cursor: pointer;
+  font-size: 12px;
+  opacity: 0.8;
+}
+}
+/* End of @layer base */
