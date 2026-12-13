@@ -85,8 +85,8 @@ class HEIRGAPR_Core {
   const META_EXIF_DATE = 'heirgapr_exif_date';
   const META_USER_DATE = 'heirgapr_user_date';
   const META_LAST_MODIFIED_BY = 'heirgapr_last_modified_by';
-  const META_COLLECTION_ALBUMS = 'heirgapr_collection_albums';  // Serialized array of album IDs in collection
-  const META_COLLECTION_DESCRIPTION = 'heirgapr_collection_description';  // Collection description text
+  const META_COLLECTION_DESCRIPTION = 'heirgapr_collection_description';
+  const META_ALBUM_IS_UNORGANIZED = 'heirgapr_is_unorganized';
   const CUSTOM_METADATA_PREFIX = 'heirloom_custom_';
   
   // ========== STANDARD FIELDS CONFIGURATION ==========
@@ -167,6 +167,7 @@ class HEIRGAPR_Core {
   ];
   
   const META_USER_CAPABILITIES = 'heirgapr_user_capabilities';
+  const META_USER_RESTRICTIONS = 'heirgapr_restrictions';
 
   // ========== CAPABILITIES ==========
   // Single source of truth for all capability metadata
@@ -454,7 +455,7 @@ class HEIRGAPR_Core {
       'capabilities' => 'can_upload_images',
     ],
     'manage' => [
-      'label' => '📚 Organize Library',
+      'label' => '📚 Organize Gallery',
       //'label' => 'Albums & People',
       'short_label' => 'Organize',
       'tab_id' => 'manage-tab',
@@ -586,17 +587,19 @@ class HEIRGAPR_Core {
     'heirgapr_add_person' => ['public' => false, 'capability' => 'can_manage_albums', 'user_triggered' => true, 'read_only' => false],
     'heirgapr_edit_person' => ['public' => false, 'capability' => 'can_manage_albums', 'user_triggered' => true, 'read_only' => false],
     'heirgapr_get_person_meta' => ['public' => false, 'capability' => 'can_manage_albums', 'user_triggered' => false, 'read_only' => true],
+    'heirgapr_get_person_collections' => ['public' => false, 'capability' => 'can_manage_albums', 'user_triggered' => false, 'read_only' => true],
     'heirgapr_delete_person' => ['public' => false, 'capability' => 'can_manage_albums', 'user_triggered' => true, 'read_only' => false],
     'heirgapr_get_person_tagged_images' => ['public' => false, 'capability' => 'can_manage_albums', 'user_triggered' => false, 'read_only' => true],
     'heirgapr_set_person_avatar' => ['public' => false, 'capability' => 'can_manage_albums', 'user_triggered' => true, 'read_only' => false],
     
-    // Collections endpoints (Pro feature)
     'heirgapr_get_collections' => ['public' => false, 'capability' => 'can_manage_albums', 'user_triggered' => false, 'read_only' => true],
     'heirgapr_get_collection' => ['public' => false, 'capability' => 'can_manage_albums', 'user_triggered' => false, 'read_only' => true],
     'heirgapr_add_collection' => ['public' => false, 'capability' => 'can_manage_albums', 'user_triggered' => true, 'read_only' => false],
     'heirgapr_edit_collection' => ['public' => false, 'capability' => 'can_manage_albums', 'user_triggered' => true, 'read_only' => false],
     'heirgapr_delete_collection' => ['public' => false, 'capability' => 'can_manage_albums', 'user_triggered' => true, 'read_only' => false],
     'heirgapr_get_albums_for_collection_picker' => ['public' => false, 'capability' => 'can_manage_albums', 'user_triggered' => false, 'read_only' => true],
+    'heirgapr_get_collection_people' => ['public' => false, 'capability' => 'can_manage_albums', 'user_triggered' => true, 'read_only' => true],
+    'heirgapr_update_collection_people' => ['public' => false, 'capability' => 'can_manage_albums', 'user_triggered' => true, 'read_only' => false],
     
     'heirgapr_get_users' => ['public' => false, 'capability' => 'can_manage_users', 'user_triggered' => false, 'read_only' => true],
     'heirgapr_add_user' => ['public' => false, 'capability' => 'can_manage_users', 'user_triggered' => true, 'read_only' => false],
@@ -608,6 +611,8 @@ class HEIRGAPR_Core {
     'heirgapr_set_user_capabilities' => ['public' => false, 'capability' => 'can_manage_users', 'user_triggered' => true, 'read_only' => false],
     'heirgapr_reset_user_capabilities' => ['public' => false, 'capability' => 'can_manage_users', 'user_triggered' => true, 'read_only' => false],
     'heirgapr_check_user_custom_capabilities' => ['public' => false, 'capability' => 'can_manage_users', 'user_triggered' => false, 'read_only' => true],
+    'heirgapr_get_user_restrictions' => ['public' => false, 'capability' => 'can_manage_users', 'user_triggered' => false, 'read_only' => true],
+    'heirgapr_set_user_restrictions' => ['public' => false, 'capability' => 'can_manage_users', 'user_triggered' => true, 'read_only' => false],
     'heirgapr_get_settings' => ['public' => true, 'capability' => null, 'user_triggered' => false, 'read_only' => true],
     'heirgapr_update_settings' => ['public' => false, 'capability' => 'can_manage_settings', 'user_triggered' => true, 'read_only' => false],
     'heirgapr_get_pages' => ['public' => false, 'capability' => 'can_manage_settings', 'user_triggered' => false, 'read_only' => true],
@@ -621,6 +626,9 @@ class HEIRGAPR_Core {
     'heirgapr_permanently_delete_image' => ['public' => false, 'capability' => 'can_manage_settings', 'user_triggered' => true, 'read_only' => false],
     'heirgapr_upload_file' => ['public' => false, 'capability' => 'can_upload_images', 'user_triggered' => true, 'read_only' => false],
     'heirgapr_extract_exif' => ['public' => false, 'capability' => 'can_upload_images', 'user_triggered' => true, 'read_only' => false],
+    'heirgapr_get_upload_destination_defaults' => ['public' => false, 'capability' => 'can_upload_images', 'user_triggered' => false, 'read_only' => true],
+    'heirgapr_get_upload_collections' => ['public' => false, 'capability' => 'can_upload_images', 'user_triggered' => false, 'read_only' => true],
+    'heirgapr_get_upload_albums' => ['public' => false, 'capability' => 'can_upload_images', 'user_triggered' => true, 'read_only' => true],
     'heirgapr_request_access' => ['public' => true, 'capability' => null, 'user_triggered' => true, 'read_only' => true],
     'heirgapr_submit_access_request' => ['public' => true, 'capability' => null, 'user_triggered' => true, 'read_only' => false],
     'heirgapr_get_access_requests' => ['public' => false, 'capability' => 'can_manage_users', 'user_triggered' => false, 'read_only' => true],
@@ -897,7 +905,6 @@ class HEIRGAPR_Core {
   const OPT_ENABLE_FULL_DATES = 'heirgapr_enable_full_dates';
   const OPT_EXIF_AUTO_POPULATE = 'heirgapr_exif_auto_populate';
   const OPT_ENABLE_IMAGE_RECOVERY = 'heirgapr_enable_image_recovery';
-  const OPT_ENABLE_COLLECTIONS = 'heirgapr_enable_collections';
   const OPT_ENABLE_APPROVAL_WORKFLOW = 'heirgapr_approval_workflow_enabled';
   const OPT_AUDIT_LOG_ENABLED = 'heirgapr_audit_log_enabled';
   const OPT_MAX_FILE_SIZE = 'heirgapr_max_file_size';
@@ -993,6 +1000,7 @@ class HEIRGAPR_Core {
 
     try {
       add_action('admin_init', [__CLASS__, 'verify_setup']);
+      add_action('admin_init', [__CLASS__, 'ensure_unorganized_albums']);
     } catch (Throwable $e) {
     }
 
@@ -1039,6 +1047,46 @@ class HEIRGAPR_Core {
       add_action('wp_login', ['HEIRGAPR_Files', 'maybe_cleanup_expired_deletions'], 10);
       add_action('wp_admin_init', ['HEIRGAPR_Files', 'maybe_cleanup_expired_deletions'], 10);
     } catch (Throwable $e) {
+    }
+  }
+
+  /**
+   * Ensure all collections have uploads albums
+   * Runs on admin_init to handle retroactive creation for existing collections
+   */
+  public static function ensure_unorganized_albums() {
+    // Only run once per page load to avoid hammering the DB
+    static $completed = false;
+    if ($completed) {
+      return;
+    }
+    $completed = true;
+
+    // Get all collections
+    $collections = get_posts([
+      'post_type' => 'heirloom_collection',
+      'posts_per_page' => -1,
+      'post_status' => 'publish',
+      'fields' => 'ids',
+    ]);
+
+    if (!$collections) {
+      return;
+    }
+
+    require_once dirname(__FILE__) . '/class-database.php';
+
+    foreach ($collections as $collection_id) {
+      // Check if this collection already has an unorganized album
+      $unorganized_album = HEIRGAPR_Database::get_unorganized_album($collection_id);
+      
+      // If not, create one
+      if (!$unorganized_album) {
+        $collection = get_post($collection_id);
+        if ($collection) {
+          HEIRGAPR_Database::create_unorganized_album($collection_id, $collection->post_title);
+        }
+      }
     }
   }
 
@@ -1956,6 +2004,15 @@ class HEIRGAPR_Core {
     HEIRGAPR_Logger::log('[localize_gallery_script] heirgapr_enable_sharing option value: ' . var_export($heirgapr_enable_sharing, true));
     HEIRGAPR_Logger::log('[localize_gallery_script] sharingEnabled boolean: ' . var_export($sharing_enabled_bool, true));
     
+    // Get current user's restrictions
+    $current_user_id = get_current_user_id();
+    $is_user_restricted = HEIRGAPR_Auth::is_user_restricted($current_user_id);
+    $user_collections = [];
+    if ($is_user_restricted) {
+      $user_collections_meta = get_user_meta($current_user_id, HEIRGAPR_Core::META_USER_RESTRICTIONS, true);
+      $user_collections = $user_collections_meta ? (array)$user_collections_meta : [];
+    }
+    
     wp_localize_script(
         'heirgapr-gallery',
         'heirgaprDashboard',
@@ -1988,7 +2045,9 @@ class HEIRGAPR_Core {
             'loginUrl' => wp_login_url(),
             'ajaxHandlers' => self::AJAX_HANDLERS,
             'modalTypes' => self::MODAL_TYPES,
-            'currentUserId' => get_current_user_id(),
+            'currentUserId' => $current_user_id,
+            'isUserRestricted' => $is_user_restricted,
+            'userCollections' => $user_collections,
             // Gallery.js i18n strings
             'i18n' => [
                 // General
@@ -2080,6 +2139,11 @@ class HEIRGAPR_Core {
                 'errorLoadingAlbumImages' => __('Error loading album images', 'heirloom-gallery'),
                 'errorSavingCoverImage' => __('Error saving cover image', 'heirloom-gallery'),
                 'errorLoadingAlbums' => __('Error loading albums', 'heirloom-gallery'),
+                
+                // Collections
+                'collectionUpdated' => __('Collection updated successfully', 'heirloom-gallery'),
+                'collectionCreated' => __('Collection created successfully', 'heirloom-gallery'),
+                'collectionDeleted' => __('Collection deleted successfully', 'heirloom-gallery'),
                 
                 // People/Persons
                 'personAdded' => __('Person added successfully', 'heirloom-gallery'),

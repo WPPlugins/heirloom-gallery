@@ -2,13 +2,13 @@
 Contributors: adamsisco
 Tags: photo gallery, archive, albums, people tagging, private
 Requires at least: 5.8
-Tested up to: 7.1
-Stable tag: 1.0.0
+Tested up to: 7.2
+Stable tag: 1.2.0
 Requires PHP: 7.4
 License: GPL v2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-A self-hosted photo archive with smart organization, people tagging, bulk actions, gallery analytics, and private sharing—complete control on your server.
+A self-hosted photo archive with smart organization, tagging, bulk actions, analytics, and private sharing—complete control on your server.
 
 == Description ==
 
@@ -82,7 +82,7 @@ No. Heirloom Gallery keeps all your photos on your server only. We don't upload,
 Yes! You can share individual photos, albums, or personal albums. Each share gets a unique private link that you can send to anyone to view those images. You can deactivate shares at any time to stop access.
 
 = What photo formats are supported? =
-JPG, PNG, WebP, and GIF are fully supported. Note: iPhone photos often come in HEIC format, which has limited compatibility across browsers and devices. Convert them to JPG or PNG for best results.
+JPG, PNG, WebP, GIF, and HEIC are supported. HEIC photos from iPhones are automatically converted to JPEG in the browser (Chrome, Firefox, Safari) before upload, so users can upload directly from their device without manual conversion.
 
 = What metadata can I track for photos? =
 Heirloom Gallery tracks comprehensive metadata for each photo including title, caption, date taken, location, certainty level, albums, and people tags. For users who need additional custom fields, the Custom Fields Add-on allows you to create unlimited custom metadata fields.
@@ -122,12 +122,33 @@ For detailed documentation and help, visit our knowledge base at https://wpheirl
 
 == Changelog ==
 
+= 1.2.0 =
+* **Feature:** Added full HEIC/HEIF image support for iPhone photos
+* **Feature:** Safari browsers auto-convert HEIC to JPEG in browser before upload
+* **Feature:** Chrome, Firefox, and Edge support HEIC upload with WordPress 7.1+ server-side conversion
+* **Improvement:** Updated upload UI to reflect HEIC support and browser compatibility
+* **UI:** Made HEIC troubleshooting guide collapsible to reduce visual clutter
+* **Fix:** Fixed modal z-index and visibility issues in Safari 17.5+
+* **Fix:** Modal no longer blocks gallery interaction when hidden
+
+= 1.1.0 =
+* **Security:** Added comprehensive image domain access checks to all AJAX endpoints that modify images
+* **Security:** Fixed restricted user permission vulnerabilities in bulk image operations
+* **Improvement:** Albums and people filter dropdowns now properly respect user collection boundaries
+* **Fix:** Hidden preserve model now correctly maintains out-of-scope tags when restricted users edit images
+* **Fix:** Collection access filtering no longer blocks restricted users from viewing their allowed collections
+* **Code Quality:** Fixed all PHPCS WordPress coding standards violations
+* Updated "Tested up to" to WordPress 7.2
+
 = 1.0.0 =
 * Initial release
 * Full-featured photo organization with smart people and album tagging
 * Private shareable galleries with complete user permission control
 
 == Upgrade Notice ==
+
+= 1.1.0 =
+Important security update. Restricted users can now only view, edit, and delete images within their allowed collections. All AJAX endpoints have been hardened with permission checks.
 
 = 1.0.0 =
 Initial release of Heirloom Gallery - your private photo archive on WordPress.
@@ -136,7 +157,6 @@ Initial release of Heirloom Gallery - your private photo archive on WordPress.
 
 For detailed help and documentation:
 - Visit our [Knowledge Base](https://wpheirloom.com/gallery/docs/)
-- Report issues on [GitHub](https://github.com/adamsisco-hash/heirloom-gallery)
 
 == License ==
 
@@ -150,6 +170,12 @@ This plugin is licensed under the GPL v2 or later. See LICENSE.txt for details.
   - Repository: https://www.dropzonejs.com/
   - Included as: `/assets/js/dropzone.min.js` (minified)
   - Source: https://github.com/dropzone/dropzone
+
+**Native Browser APIs Used:**
+- **createImageBitmap()** - Modern browser API for HEIC/HEIF image conversion
+  - Supported in: Safari (all versions), Chrome 50+, Firefox 42+, Edge 15+
+  - Used to convert HEIC/HEIF files to JPEG before upload
+  - If browser doesn't support it, files are uploaded as-is and handled by WordPress
 
 **Plugin Source Code:**
 - All plugin JavaScript files (`dashboard.js`, `gallery.js`, `gallery-admin.js`) are non-minified source code included directly in the plugin for transparency and maintainability.

@@ -361,7 +361,8 @@ class HEIRGAPR_Database {
         'count' => (int)$count,
         'cover_image_url' => $metadata['cover_image_url'],
         'cover_image_id' => $metadata['cover_image_id'],
-        'description' => $metadata['description']
+        'description' => $metadata['description'],
+        'is_unorganized' => self::is_unorganized_album($album->ID),
       ];
     }
     
@@ -496,12 +497,19 @@ class HEIRGAPR_Database {
   public static function get_album_names_for_image_cpt($image_id) {
     global $wpdb;
     $junction_table = $wpdb->prefix . 'heirloom_album_images';
+    $postmeta_table = $wpdb->prefix . 'postmeta';
     
     $names = $wpdb->get_col($wpdb->prepare(
       "SELECT p.post_title FROM $junction_table hai
        INNER JOIN {$wpdb->posts} p ON hai.album_id = p.ID
-       WHERE hai.image_id = %d AND p.post_type = 'heirloom_album' AND p.post_status = 'publish'
+       LEFT JOIN $postmeta_table pm ON p.ID = pm.post_id 
+         AND pm.meta_key = %s
+       WHERE hai.image_id = %d 
+       AND p.post_type = 'heirloom_album' 
+       AND p.post_status = 'publish'
+       AND (pm.meta_value IS NULL OR pm.meta_value != '1')
        ORDER BY hai.created_at DESC",
+      HEIRGAPR_Core::META_ALBUM_IS_UNORGANIZED,
       (int)$image_id
     ));
     
@@ -619,6 +627,67 @@ class HEIRGAPR_Database {
     );
     
     return (bool)$result;
+  }
+
+  /**
+   * Tag image to album and auto-sync to collection uploads albums
+   * This wraps tag_image_to_album_cpt() and adds automatic collection linking
+   * @param int $image_id Attachment post ID
+   * @param int $album_id Album CPT post ID
+   * @return bool Success
+   */
+  public static function tag_image_to_album_and_collections($image_id, $album_id) {
+    // Tag image to the album
+    // Images in regular albums should NOT also be in unorganized albums
+    return self::tag_image_to_album_cpt($image_id, $album_id);
+  }
+
+  /**
+   * Get all collection IDs that contain a given album
+   * @param int $album_id Album CPT post ID
+   * @return array Array of collection IDs
+   */
+  public static function get_collection_ids_for_album($album_id) {
+    global $wpdb;
+    
+    $album_id = (int)$album_id;
+    $table = $wpdb->prefix . 'heirloom_collection_albums';
+    
+    $collection_ids = $wpdb->get_col($wpdb->prepare(
+      "SELECT collection_id FROM $table WHERE album_id = %d ORDER BY collection_id ASC",
+      $album_id
+    ));
+    
+    return array_map('intval', $collection_ids);
+  }
+
+  /**
+   * Tag image to collection uploads albums
+   * Ensures image is linked to all collections containing the album
+   * @param int $image_id Attachment post ID
+   * @param array $collection_ids Array of collection IDs
+   * @return bool Success
+   */
+  public static function tag_image_to_unorganized_albums($image_id, $collection_ids = []) {
+    $image_id = (int)$image_id;
+    $collection_ids = array_filter(array_map('intval', (array)$collection_ids));
+
+    if (empty($collection_ids)) {
+      return true; // Nothing to do
+    }
+
+    $success = true;
+    foreach ($collection_ids as $collection_id) {
+      $unorganized_album = self::get_unorganized_album($collection_id);
+      if ($unorganized_album) {
+        // Tag to the collection's unorganized album (duplicate check is built in)
+        if (!self::tag_image_to_album_cpt($image_id, $unorganized_album->ID)) {
+          $success = false;
+        }
+      }
+    }
+
+    return $success;
   }
 
   /**
@@ -882,10 +951,37 @@ class HEIRGAPR_Database {
     
     $albums_posts = get_posts($args);
     
+    // Filter by user access if user is restricted
+    $user_id = get_current_user_id();
+    if (is_user_logged_in() && HEIRGAPR_Auth::is_user_restricted($user_id)) {
+      $allowed_collections = HEIRGAPR_Auth::get_user_restrictions($user_id);
+      if (!empty($allowed_collections)) {
+        // Get album IDs accessible to this user
+        $collection_ids = implode(',', array_map('intval', $allowed_collections));
+        $accessible_album_ids = $wpdb->get_col(
+          "SELECT DISTINCT album_id FROM {$wpdb->prefix}heirloom_collection_albums 
+           WHERE collection_id IN ({$collection_ids})"
+        );
+        
+        // Filter albums to only those user can access
+        $albums_posts = array_filter($albums_posts, function($album) use ($accessible_album_ids) {
+          return in_array($album->ID, $accessible_album_ids);
+        });
+      } else {
+        // Restricted user with no allowed collections - show no albums
+        $albums_posts = [];
+      }
+    }
+    
     $albums = [];
     $junction_table = $wpdb->prefix . 'heirloom_album_images';
     
     foreach ($albums_posts as $album) {
+      // Skip unorganized albums - they should not be shown in UI
+      if (self::is_unorganized_album($album->ID)) {
+        continue;
+      }
+
       // Count images in this album
       $count = $wpdb->get_var($wpdb->prepare(
         "SELECT COUNT(*) FROM $junction_table 
@@ -1087,7 +1183,7 @@ class HEIRGAPR_Database {
     return true;
   }
 
-  // ========== COLLECTIONS (Pro feature) ==========
+  // ========== COLLECTIONS ==========
 
   /**
    * Get all collections
@@ -1104,12 +1200,18 @@ class HEIRGAPR_Database {
     $result = [];
     foreach ($collections as $collection) {
       $album_ids = self::get_collection_album_ids($collection->ID);
+      
+      // Filter out unorganized albums (hidden from users)
+      $visible_album_ids = array_values(array_filter($album_ids, function($album_id) {
+        return !self::is_unorganized_album($album_id);
+      }));
+      
       $result[] = (object)[
         'ID' => $collection->ID,
         'name' => $collection->post_title,
         'description' => get_post_meta($collection->ID, HEIRGAPR_Core::META_COLLECTION_DESCRIPTION, true),
-        'album_ids' => $album_ids,
-        'album_count' => count($album_ids),
+        'album_ids' => $visible_album_ids, // Return only visible albums
+        'album_count' => count($visible_album_ids),
       ];
     }
 
@@ -1130,23 +1232,35 @@ class HEIRGAPR_Database {
 
     $album_ids = self::get_collection_album_ids($collection_id);
     
+    // Filter out unorganized albums (hidden from users)
+    $visible_album_ids = array_values(array_filter($album_ids, function($album_id) {
+      return !self::is_unorganized_album($album_id);
+    }));
+    
     return (object)[
       'ID' => $collection->ID,
       'name' => $collection->post_title,
       'description' => get_post_meta($collection_id, HEIRGAPR_Core::META_COLLECTION_DESCRIPTION, true),
-      'album_ids' => $album_ids,
-      'album_count' => count($album_ids),
+      'album_ids' => $visible_album_ids, // Return only visible albums
+      'album_count' => count($visible_album_ids),
     ];
   }
 
   /**
-   * Get collection album IDs
+   * Get collection album IDs using junction table
    * @param int $collection_id Collection CPT post ID
    * @return array Array of album IDs
    */
   public static function get_collection_album_ids($collection_id) {
-    $album_ids = get_post_meta($collection_id, HEIRGAPR_Core::META_COLLECTION_ALBUMS, true);
-    return is_array($album_ids) ? array_filter(array_map('intval', $album_ids)) : [];
+    global $wpdb;
+    
+    $table = $wpdb->prefix . 'heirloom_collection_albums';
+    $album_ids = $wpdb->get_col($wpdb->prepare(
+      "SELECT album_id FROM $table WHERE collection_id = %d ORDER BY album_id ASC",
+      $collection_id
+    ));
+    
+    return array_map('intval', $album_ids);
   }
 
   /**
@@ -1171,8 +1285,10 @@ class HEIRGAPR_Database {
     if ($collection_id > 0) {
       $post_data['ID'] = $collection_id;
       $result = wp_update_post($post_data);
+      $is_new = false;
     } else {
       $result = wp_insert_post($post_data);
+      $is_new = true;
     }
 
     if (is_wp_error($result)) {
@@ -1181,9 +1297,81 @@ class HEIRGAPR_Database {
 
     // Update metadata
     update_post_meta($result, HEIRGAPR_Core::META_COLLECTION_DESCRIPTION, $description);
-    update_post_meta($result, HEIRGAPR_Core::META_COLLECTION_ALBUMS, $album_ids);
+
+    // Update junction table entries for albums
+    if (!self::set_collection_albums($result, $album_ids)) {
+      return new WP_Error('collection_albums_update_failed', __('Failed to update collection albums', 'heirloom-gallery'));
+    }
+
+    // Create default "Unorganized Photos" album for new collections
+    if ($is_new) {
+      self::create_unorganized_album($result, $name);
+    } else {
+      // Ensure unorganized album title includes collection ID
+      $unorganized_album = self::get_unorganized_album($result);
+      $expected_title = 'Unorganized Photos - ' . $result;
+      if ($unorganized_album && $unorganized_album->post_title !== $expected_title) {
+        wp_update_post([
+          'ID' => $unorganized_album->ID,
+          'post_title' => $expected_title,
+        ]);
+      }
+    }
 
     return $result;
+  }
+
+  /**
+   * Set albums for a collection (updates junction table)
+   * @param int $collection_id Collection post ID
+   * @param array $album_ids Array of album IDs
+   * @return bool Success
+   */
+  public static function set_collection_albums($collection_id, $album_ids = []) {
+    global $wpdb;
+    
+    $collection_id = (int)$collection_id;
+    $album_ids = array_filter(array_map('intval', (array)$album_ids));
+    
+    $table = $wpdb->prefix . 'heirloom_collection_albums';
+
+    $unorganized_album_ids = array_values(array_filter(self::get_collection_album_ids($collection_id), function($album_id) {
+      return self::is_unorganized_album($album_id);
+    }));
+
+    if ($unorganized_album_ids) {
+      $placeholders = implode(', ', array_fill(0, count($unorganized_album_ids), '%d'));
+      // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table name and placeholders are generated internally.
+      $deleted = $wpdb->query($wpdb->prepare(
+        "DELETE FROM $table WHERE collection_id = %d AND album_id NOT IN ($placeholders)",
+        array_merge([$collection_id], $unorganized_album_ids)
+      ));
+    } else {
+      $deleted = $wpdb->delete($table, ['collection_id' => $collection_id], ['%d']);
+    }
+
+    if ($deleted === false) {
+      return false;
+    }
+
+    // Insert new relationships
+    foreach (array_unique($album_ids) as $album_id) {
+      if (in_array($album_id, $unorganized_album_ids, true)) {
+        continue;
+      }
+      if ($wpdb->insert(
+        $table,
+        [
+          'collection_id' => $collection_id,
+          'album_id' => $album_id,
+        ],
+        ['%d', '%d']
+      ) === false) {
+        return false;
+      }
+    }
+    
+    return true;
   }
 
   /**
@@ -1198,8 +1386,163 @@ class HEIRGAPR_Database {
       return false;
     }
 
-    // Force delete (not trash)
-    return wp_delete_post($collection_id, true) !== false;
+    // Delete associated unorganized album(s)
+    // Query by meta flag directly to catch any orphaned albums, even if junction table is inconsistent
+    global $wpdb;
+    $postmeta_table = $wpdb->postmeta;
+    
+    $unorganized_album_ids = $wpdb->get_col($wpdb->prepare(
+      "SELECT pm.post_id 
+       FROM $postmeta_table pm
+       WHERE pm.meta_key = %s AND pm.meta_value = '1'
+       AND pm.post_id IN (
+         SELECT album_id FROM {$wpdb->prefix}heirloom_collection_albums 
+         WHERE collection_id = %d
+       )",
+      HEIRGAPR_Core::META_ALBUM_IS_UNORGANIZED,
+      $collection_id
+    ));
+    
+    foreach ($unorganized_album_ids as $album_id) {
+      wp_delete_post($album_id, true); // Force delete, don't use trash
+    }
+
+    // Delete the collection post
+    $collection_deleted = wp_delete_post($collection_id, true) !== false;
+
+    // Clean up collection-album associations (remove this collection's album list)
+    if ($collection_deleted) {
+      $wpdb->delete($wpdb->prefix . 'heirloom_collection_albums', ['collection_id' => $collection_id]);
+
+      // Clean up user restrictions: remove this collection from any user's restrictions
+      // If a user ends up with 0 accessible collections, block them
+      require_once dirname(__FILE__) . '/class-auth.php';
+      
+      $users = get_users([
+        'meta_key' => HEIRGAPR_Core::META_USER_RESTRICTIONS,
+        'fields' => 'ID',
+      ]);
+
+      foreach ($users as $user_id) {
+        $restrictions = get_user_meta($user_id, HEIRGAPR_Core::META_USER_RESTRICTIONS, true);
+        if (!is_array($restrictions)) {
+          continue;
+        }
+
+        // Remove the deleted collection from user's restrictions
+        $restrictions = array_filter($restrictions, function($id) use ($collection_id) {
+          return (int)$id !== (int)$collection_id;
+        });
+
+        // If user has no more accessible collections, block them
+        if (empty($restrictions)) {
+          delete_user_meta($user_id, HEIRGAPR_Core::META_USER_RESTRICTIONS);
+          HEIRGAPR_Auth::block_user_access($user_id);
+        } else {
+          // Otherwise, update their restrictions with the filtered list
+          update_user_meta($user_id, HEIRGAPR_Core::META_USER_RESTRICTIONS, array_values($restrictions));
+        }
+      }
+    }
+
+    return $collection_deleted;
+  }
+
+  /**
+   * Create default "Unorganized Photos" album for a collection
+   * This album serves as the default destination for unorganized uploads to this collection
+   * @param int $collection_id Collection post ID
+   * @param string $collection_name Collection name
+   * @return int|WP_Error Album ID or error
+   */
+  public static function create_unorganized_album($collection_id, $collection_name) {
+    $collection_id = (int)$collection_id;
+    $collection_name = sanitize_text_field($collection_name);
+    
+    if ($collection_id <= 0 || empty($collection_name)) {
+      return new WP_Error('invalid_params', 'Invalid collection ID or name');
+    }
+
+    // Check if unorganized album already exists for this collection
+    $existing = self::get_unorganized_album($collection_id);
+    if ($existing) {
+      return $existing->ID;
+    }
+
+    // Album title now includes collection ID for easier identification
+    $album_title = 'Unorganized Photos - ' . $collection_id;
+    $album_post = [
+      'post_type' => 'heirloom_album',
+      'post_title' => $album_title,
+      'post_status' => 'publish',
+      'post_author' => get_current_user_id(),
+    ];
+
+    $album_id = wp_insert_post($album_post);
+    if (is_wp_error($album_id)) {
+      return $album_id;
+    }
+
+    // Mark as a system-generated unorganized album
+    update_post_meta($album_id, HEIRGAPR_Core::META_ALBUM_IS_UNORGANIZED, true);
+
+    // Add this album to the collection
+    global $wpdb;
+    $table = $wpdb->prefix . 'heirloom_collection_albums';
+    $wpdb->insert(
+      $table,
+      [
+        'collection_id' => $collection_id,
+        'album_id' => $album_id,
+      ],
+      ['%d', '%d']
+    );
+
+    return $album_id;
+  }
+
+  /**
+   * Get the unorganized photos album for a collection
+   * @param int $collection_id Collection post ID
+   * @return WP_Post|null Album post object or null
+   */
+  public static function get_unorganized_album($collection_id) {
+    $collection_id = (int)$collection_id;
+    if ($collection_id <= 0) {
+      return null;
+    }
+
+    global $wpdb;
+    $table = $wpdb->prefix . 'heirloom_collection_albums';
+    $postmeta_table = $wpdb->postmeta;
+    
+    // Query: junction table + postmeta to find album with the system flag
+    $album_id = $wpdb->get_var($wpdb->prepare(
+      "SELECT ca.album_id 
+       FROM $table ca
+       INNER JOIN $postmeta_table pm ON ca.album_id = pm.post_id
+       WHERE ca.collection_id = %d 
+       AND pm.meta_key = %s 
+       AND pm.meta_value = '1'
+       LIMIT 1",
+      $collection_id,
+      HEIRGAPR_Core::META_ALBUM_IS_UNORGANIZED
+    ));
+
+    if (!$album_id) {
+      return null;
+    }
+
+    return get_post($album_id);
+  }
+
+  /**
+   * Check if an album is an unorganized photos album (system-protected)
+   * @param int $album_id Album post ID
+   * @return bool True if unorganized, false otherwise
+   */
+  public static function is_unorganized_album($album_id) {
+    return (bool)get_post_meta($album_id, HEIRGAPR_Core::META_ALBUM_IS_UNORGANIZED, true);
   }
 
   /**
@@ -1209,18 +1552,12 @@ class HEIRGAPR_Database {
    * @return void
    */
   public static function remove_album_from_collections($album_id) {
+    global $wpdb;
+    
     $album_id = (int)$album_id;
-    $collections = get_posts([
-      'post_type' => 'heirloom_collection',
-      'numberposts' => -1,
-      'fields' => 'ids',
-    ]);
-
-    foreach ($collections as $collection_id) {
-      $album_ids = self::get_collection_album_ids($collection_id);
-      $album_ids = array_filter($album_ids, fn($id) => $id !== $album_id);
-      update_post_meta($collection_id, HEIRGAPR_Core::META_COLLECTION_ALBUMS, $album_ids);
-    }
+    $table = $wpdb->prefix . 'heirloom_collection_albums';
+    
+    $wpdb->delete($table, ['album_id' => $album_id]);
   }
 
   /**
@@ -1237,6 +1574,14 @@ class HEIRGAPR_Database {
 
     $albums = self::get_albums_cpt(false);
     
+    // Filter out unorganized albums (system plumbing, not user-facing)
+    $albums = array_filter($albums, function($album) {
+      return !self::is_unorganized_album($album['id']);
+    });
+    
+    // Re-index array after filtering (ensures JSON serializes as array, not object)
+    $albums = array_values($albums);
+    
     foreach ($albums as &$album) {
       $album['in_collection'] = in_array($album['id'], $collection_album_ids);
     }
@@ -1244,4 +1589,40 @@ class HEIRGAPR_Database {
 
     return $albums;
   }
+
+  /**
+   * Get albums for upload destination selector
+   * Returns only albums in the specified collection
+   * 
+   * @param int $collection_id Collection ID
+   * @return array Array of albums with id, name, is_unorganized fields
+   */
+  public static function get_albums_for_upload($collection_id) {
+    $collection_id = intval($collection_id);
+    if ($collection_id <= 0) {
+      return [];
+    }
+
+    $album_ids = self::get_collection_album_ids($collection_id);
+    if (empty($album_ids)) {
+      return [];
+    }
+
+    $albums = self::get_albums_cpt(false);
+    
+    // Filter to only albums in this collection
+    $result = [];
+    foreach ($albums as $album) {
+      if (in_array($album['id'], $album_ids)) {
+        $result[] = [
+          'id' => $album['id'],
+          'name' => $album['name'],
+          'is_unorganized' => isset($album['is_unorganized']) ? $album['is_unorganized'] : false,
+        ];
+      }
+    }
+
+    return $result;
+  }
+
 }

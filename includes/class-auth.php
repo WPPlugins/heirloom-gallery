@@ -101,7 +101,13 @@ class HEIRGAPR_Auth {
 
     // All users can have custom capabilities
     $capabilities = get_user_meta($user_id, HEIRGAPR_Core::META_USER_CAPABILITIES, true);
-    return is_array($capabilities) ? $capabilities : [];
+    if (is_array($capabilities)) {
+      return $capabilities;
+    }
+
+    // If custom capabilities meta doesn't exist, fall back to role defaults
+    $user_role = self::get_user_role($user_id);
+    return HEIRGAPR_Core::ROLE_CAPABILITY_DEFAULTS[$user_role] ?? [];
   }
 
   /**
@@ -792,4 +798,351 @@ class HEIRGAPR_Auth {
     
     return true;
   }
+
+  // ========== USER RESTRICTIONS (Gallery Access Limitations) ==========
+
+  /**
+   * Check if a user can be restricted (standard or manager role only)
+   * Admins cannot be restricted
+   * 
+   * @param int $user_id
+   * @return bool True if user can be restricted
+   */
+  public static function can_be_restricted($user_id) {
+    $user_id = intval($user_id);
+    if (!$user_id) {
+      return false;
+    }
+
+    $user_role = self::get_user_role($user_id);
+    return in_array($user_role, ['standard', 'manager']);
+  }
+
+  /**
+   * Check if user has restrictions on gallery access
+   * 
+   * @param int $user_id
+   * @return bool True if user has restrictions set
+   */
+  public static function is_user_restricted($user_id) {
+    $user_id = intval($user_id);
+    if (!$user_id) {
+      return false;
+    }
+
+    $restrictions = get_user_meta($user_id, HEIRGAPR_Core::META_USER_RESTRICTIONS, true);
+    return !empty($restrictions) && is_array($restrictions) && count($restrictions) > 0;
+  }
+
+  /**
+   * Get collection IDs that a user is restricted to
+   * Returns empty array if user is not restricted
+   * 
+   * @param int $user_id
+   * @return array Array of collection IDs, empty if unrestricted
+   */
+  public static function get_user_restrictions($user_id) {
+    $user_id = intval($user_id);
+    if (!$user_id) {
+      return [];
+    }
+
+    $restrictions = get_user_meta($user_id, HEIRGAPR_Core::META_USER_RESTRICTIONS, true);
+    if (!is_array($restrictions)) {
+      return [];
+    }
+
+    // Ensure all IDs are integers
+    return array_map('intval', array_filter($restrictions, function($id) {
+      return !empty($id) && is_numeric($id);
+    }));
+  }
+
+  /**
+   * Check if user can access a specific collection
+   * Returns true if user is unrestricted OR if collection is in user's allowed list
+   * 
+   * @param int $user_id
+   * @param int $collection_id
+   * @return bool
+   */
+  public static function user_can_access_collection($user_id, $collection_id) {
+    $user_id = intval($user_id);
+    $collection_id = intval($collection_id);
+
+    if (!$user_id || !$collection_id) {
+      return false;
+    }
+
+    // Unrestricted users can access all collections
+    if (!self::is_user_restricted($user_id)) {
+      return true;
+    }
+
+    $allowed_collections = self::get_user_restrictions($user_id);
+    return in_array($collection_id, $allowed_collections);
+  }
+
+  /**
+   * Check if user can access an album (for restricted users)
+   * Returns true if user is unrestricted OR album is in one of their accessible collections
+   * @param int $user_id User ID
+   * @param int $album_id Album CPT post ID
+   * @return bool True if user can access the album
+   */
+  public static function user_can_access_album($user_id, $album_id) {
+    $user_id = intval($user_id);
+    $album_id = intval($album_id);
+
+    if (!$user_id || !$album_id) {
+      return false;
+    }
+
+    // Unrestricted users can access all albums
+    if (!self::is_user_restricted($user_id)) {
+      return true;
+    }
+
+    // For restricted users, check if album is in one of their accessible collections
+    global $wpdb;
+    $junction_table = $wpdb->prefix . 'heirloom_collection_albums';
+    
+    $allowed_collections = self::get_user_restrictions($user_id);
+    if (empty($allowed_collections)) {
+      return false; // No accessible collections
+    }
+
+    // Check if this album belongs to any of the user's allowed collections
+    $placeholders = implode(',', array_fill(0, count($allowed_collections), '%d'));
+    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Placeholders are safely generated from array_fill
+    return (bool)$wpdb->get_var($wpdb->prepare(
+      "SELECT COUNT(*) FROM {$junction_table} WHERE album_id = %d AND collection_id IN ({$placeholders})",
+      $album_id,
+      ...$allowed_collections
+    ));
+  }
+
+  /**
+   * Check if user can access an image
+   * 
+   * An image is accessible if it's in at least one album the user can access.
+   * Unrestricted users can access all images.
+   * Restricted users can only access images in albums within their allowed collections.
+   * 
+   * @param int $user_id User ID
+   * @param int $image_id Image post ID
+   * @return bool True if user can access the image
+   */
+  public static function user_can_access_image($user_id, $image_id) {
+    $user_id = intval($user_id);
+    $image_id = intval($image_id);
+
+    if (!$user_id || !$image_id) {
+      return false;
+    }
+
+    // Unrestricted users can access all images
+    if (!self::is_user_restricted($user_id)) {
+      return true;
+    }
+
+    // For restricted users, check if image is in an album they can access
+    global $wpdb;
+    $album_junction_table = $wpdb->prefix . 'heirloom_album_images';
+    
+    // Get all albums for this image
+    $albums = $wpdb->get_col($wpdb->prepare(
+      "SELECT album_id FROM {$album_junction_table} WHERE image_id = %d",
+      $image_id
+    ));
+    
+    if (empty($albums)) {
+      return false; // Image not in any album
+    }
+
+    // Check if user can access any of these albums
+    foreach ($albums as $album_id) {
+      if (self::user_can_access_album($user_id, intval($album_id))) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * Set restrictions for a user and disable incompatible capabilities
+   * 
+   * Restrictions require that these capabilities are disabled:
+   * - can_manage_users
+   * - can_manage_settings
+   * 
+   * If user has can_manage_albums, those restrictions apply:
+   * - Only show albums from allowed collections
+   * - Only show those collections in manager
+   * - Hide collection management section
+   * 
+   * @param int $user_id
+   * @param array $collection_ids Array of collection IDs to restrict to
+   * @return array ['success' => bool, 'message' => string, 'disabled_caps' => array]
+   */
+  public static function set_user_restrictions($user_id, $collection_ids = []) {
+    $user_id = intval($user_id);
+    if (!$user_id) {
+      return [
+        'success' => false,
+        'message' => __('Invalid user ID', 'heirloom-gallery'),
+        'disabled_caps' => []
+      ];
+    }
+
+    // Verify user can be restricted
+    if (!self::can_be_restricted($user_id)) {
+      $user_role = self::get_user_role($user_id);
+      /* translators: %s is the user's role (e.g., "Administrator", "Editor") */
+      return [
+        'success' => false,
+        /* translators: %s is the user's role */
+        'message' => sprintf(__('Only standard and manager users can be restricted. This user is "%s".', 'heirloom-gallery'), $user_role),
+        'disabled_caps' => []
+      ];
+    }
+
+    // Normalize collection IDs
+    if (!is_array($collection_ids)) {
+      $collection_ids = [];
+    }
+    $collection_ids = array_map('intval', array_filter($collection_ids, function($id) {
+      return !empty($id) && is_numeric($id);
+    }));
+
+    // Get current user capabilities
+    $current_caps = self::get_capabilities($user_id);
+    $disabled_caps = [];
+
+    // Force disable incompatible capabilities
+    $must_disable = ['can_manage_users', 'can_manage_settings'];
+    foreach ($must_disable as $cap) {
+      if (!empty($current_caps[$cap])) {
+        $current_caps[$cap] = false;
+        $disabled_caps[] = $cap;
+      }
+    }
+
+    // Update capabilities
+    update_user_meta($user_id, HEIRGAPR_Core::META_USER_CAPABILITIES, $current_caps);
+
+    // Update restrictions
+    if (!empty($collection_ids)) {
+      update_user_meta($user_id, HEIRGAPR_Core::META_USER_RESTRICTIONS, $collection_ids);
+      // If setting restrictions, unblock the user (if they were blocked)
+      self::unblock_user_access($user_id);
+    } else {
+      // Empty array means remove restrictions
+      delete_user_meta($user_id, HEIRGAPR_Core::META_USER_RESTRICTIONS);
+      // Also unblock the user (if they were blocked)
+      self::unblock_user_access($user_id);
+    }
+
+    return [
+      'success' => true,
+      'message' => __('User restrictions updated successfully', 'heirloom-gallery'),
+      'disabled_caps' => $disabled_caps
+    ];
+  }
+
+  /**
+   * Remove all restrictions from a user (unrestrict them)
+   * Does NOT restore previously disabled capabilities - that's manual
+   * 
+   * @param int $user_id
+   * @return bool Success
+   */
+  public static function remove_user_restrictions($user_id) {
+    $user_id = intval($user_id);
+    if (!$user_id) {
+      return false;
+    }
+
+    return delete_user_meta($user_id, HEIRGAPR_Core::META_USER_RESTRICTIONS);
+  }
+
+  /**
+   * Check if an album can be edited/modified by the current user
+   * Collection uploads albums are system-protected and cannot be edited
+   * 
+   * @param int $album_id Album post ID
+   * @return bool True if can be edited, false if protected
+   */
+  public static function can_edit_album($album_id) {
+    // Unorganized albums are system-protected
+    if (HEIRGAPR_Database::is_unorganized_album($album_id)) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Check if an album can be deleted by the current user
+   * Unorganized albums are system-protected and cannot be deleted
+   * 
+   * @param int $album_id Album post ID
+   * @return bool True if can be deleted, false if protected
+   */
+  public static function can_delete_album($album_id) {
+    // Unorganized albums are system-protected
+    if (HEIRGAPR_Database::is_unorganized_album($album_id)) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Get the default collection for upload destination for a user
+   * 
+   * For unrestricted users: returns null (uploads to main unorganized pile)
+   * For restricted users: returns first allowed collection (alphabetically)
+   * 
+   * @param int $user_id User ID
+   * @return int|null Collection ID or null if unrestricted
+   */
+  public static function get_user_default_collection($user_id) {
+    $user_id = intval($user_id);
+    if (!$user_id) {
+      return null;
+    }
+
+    // Unrestricted users have no default - they upload to main pile
+    if (!self::is_user_restricted($user_id)) {
+      return null;
+    }
+
+    // Get user's allowed collections
+    $allowed = self::get_user_restrictions($user_id);
+    if (empty($allowed)) {
+      return null;
+    }
+
+    // Get collection details to sort alphabetically
+    require_once dirname(__FILE__) . '/class-database.php';
+    $all_collections = HEIRGAPR_Database::get_collections();
+    
+    // Filter to only allowed collections
+    $allowed_collections = array_filter($all_collections, function($col) use ($allowed) {
+      return in_array($col->ID, $allowed);
+    });
+
+    // Sort by name
+    usort($allowed_collections, function($a, $b) {
+      return strcmp($a->name, $b->name);
+    });
+
+    // Return first one
+    if (!empty($allowed_collections)) {
+      return reset($allowed_collections)->ID;
+    }
+
+    return null;
+  }
 }
+

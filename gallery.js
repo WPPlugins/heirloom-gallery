@@ -1,6 +1,9 @@
 // Prevent multiple limit modals from appearing simultaneously
 let limitModalOpen = false;
 
+// Queue for upload start requests that arrive before DOMContentLoaded
+let pendingUploadStart = false;
+
 // Set global upgrade URL from localized data
 // Core is now free - upgrade URLs for add-ons will be handled separately
 window.HEIRLOOM_PRO_URL = (typeof heirgaprDashboard !== 'undefined' && heirgaprDashboard && heirgaprDashboard.upgradeUrl) 
@@ -148,6 +151,34 @@ function ajax(action, data = {}) {
   .catch(err => {
     return { success: false, _status: 0, message: 'Network error' };
   });
+}
+
+function normalizePhpArray(value, field) {
+  if (Array.isArray(value)) {
+    return value;
+  }
+
+  // PHP serializes filtered arrays with non-sequential keys as JSON objects.
+  if (value && typeof value === 'object') {
+    const keys = Object.keys(value);
+    if (keys.length > 0 && keys.every(key => /^(0|[1-9]\d*)$/.test(key))) {
+      return Object.values(value);
+    }
+  }
+
+  throw new TypeError(`Invalid ${field}: expected an array`);
+}
+
+function getCollectionPickerAlbums(response) {
+  if (!response?.success) {
+    throw new Error(response?.data?.message || response?.message || 'Failed to load albums');
+  }
+
+  const albums = normalizePhpArray(response.data?.albums, 'collection albums');
+  if (!albums.every(album => album && Number.isSafeInteger(album.id) && album.id > 0 && typeof album.name === 'string')) {
+    throw new TypeError('Invalid album in collection picker response');
+  }
+  return albums;
 }
 
 // --- USER CAPABILITY CHECK HELPER ---
@@ -1137,6 +1168,384 @@ function resetUserCapabilities(userId, modal) {
   } catch (e) {
     showToast('Error: ' + e.message, 'error');
   }
+}
+
+// ============================================
+// OPEN USER RESTRICTIONS MODAL
+// ============================================
+function openUserRestrictionsModal(userId) {
+  // Fetch current restrictions and available collections
+  ajax('heirgapr_get_user_restrictions', { user_id: userId }).then(res => {
+    // Check for auth/permission errors first
+    if (handleAjaxError(res)) {
+      return;
+    }
+    
+    if (!res.success) {
+      showToast('Failed to load restrictions: ' + (res.data?.message || 'Unknown error'), 'error');
+      return;
+    }
+
+    const user = res.data.user;
+    const collections = res.data.collections || [];
+    const willDisableCaps = res.data.will_disable_caps || [];
+    const hasCollections = collections.length > 0;
+
+    // Build collections HTML
+    let collectionsHTML = '';
+    
+    if (collections.length === 0) {
+      collectionsHTML += '<p style="color: #6b7280; font-style: italic;">No collections available</p>';
+    } else {
+      collections.forEach(collection => {
+        const isChecked = collection.is_restricted ? 'checked' : '';
+        collectionsHTML += `
+          <div class="heirgapr-restriction-checkbox">
+            <label>
+              <input type="checkbox" name="collection_${collection.id}" ${isChecked}>
+              <span>${escapeHtml(collection.name)}</span>
+            </label>
+          </div>
+        `;
+      });
+    }
+
+    // Build warning if capabilities will be disabled
+    let warningHTML = '';
+    if (willDisableCaps.length > 0) {
+      warningHTML = `
+        <div class="heirgapr-capabilities-warning">
+          <strong>⚠️ Capabilities will be disabled:</strong><br>
+          <span>
+            When you apply restrictions to this user, the following capabilities will be automatically disabled:
+            <br><strong>${willDisableCaps.join(', ')}</strong>
+          </span>
+        </div>
+      `;
+    }
+
+    // Build modal HTML
+    const userDisplayName = (() => {
+      if (user.first_name && user.last_name) return `${user.first_name} ${user.last_name}`;
+      if (user.first_name) return user.first_name;
+      if (user.last_name) return user.last_name;
+      return user.email;
+    })();
+
+    // Determine current access mode
+    let currentMode = 'unrestricted'; // default
+    if (res.data.current_restrictions && res.data.current_restrictions.length > 0) {
+      currentMode = 'collections';
+    } else if (res.data.user.is_blocked) {
+      currentMode = 'block';
+    }
+
+    const modalHTML = `
+      <div class="heirloom-ui modal-wrapper" id="heirgapr-restrictions-modal">
+        <div class="modal-dialog" style="max-width: 550px;">
+          <div class="modal-content">
+            <div class="modal-header" style="font-size: 15px;">
+              <span>User Access — ${escapeHtml(userDisplayName)}</span>
+              <button type="button" class="btn-close" data-heirloom-dismiss="modal" aria-label="Close">&times;</button>
+            </div>
+            <div class="modal-body heirgapr-access-modal-body">
+              <div class="heirgapr-access-mode-options">
+                <label class="heirgapr-access-mode-label" ${!hasCollections ? 'title="No collections have been created yet"' : ''}>
+                  <input type="radio" name="access-mode" value="collections" ${currentMode === 'collections' ? 'checked' : ''} class="heirgapr-access-mode-radio" ${!hasCollections ? 'disabled' : ''}>
+                  <span class="heirgapr-access-mode-label-text">Restrict to Specific Collections</span>
+                  <span class="heirgapr-access-mode-info">
+                    <span class="heirgapr-info-icon" title="User can only access selected collections">?</span>
+                  </span>
+                </label>
+                <label class="heirgapr-access-mode-label">
+                  <input type="radio" name="access-mode" value="block" ${currentMode === 'block' ? 'checked' : ''} class="heirgapr-access-mode-radio">
+                  <span class="heirgapr-access-mode-label-text">Block User</span>
+                  <span class="heirgapr-access-mode-info">
+                    <span class="heirgapr-info-icon" title="User cannot access gallery at all">?</span>
+                  </span>
+                </label>
+                <label class="heirgapr-access-mode-label">
+                  <input type="radio" name="access-mode" value="unrestricted" ${currentMode === 'unrestricted' ? 'checked' : ''} class="heirgapr-access-mode-radio">
+                  <span class="heirgapr-access-mode-label-text">Remove All Restrictions</span>
+                  <span class="heirgapr-access-mode-info">
+                    <span class="heirgapr-info-icon" title="User can access all collections">?</span>
+                  </span>
+                </label>
+              </div>
+
+              ${warningHTML}
+
+              <div id="heirgapr-collections-section" class="heirgapr-collections-section">
+                <label class="heirgapr-collections-label">Select at Least One Collection Below:</label>
+                <div class="heirgapr-restrictions-collections">
+                  ${collectionsHTML}
+                </div>
+              </div>
+
+              <div id="heirgapr-block-section" class="heirgapr-access-block-section">
+                <div class="heirgapr-block-info">
+                  <strong>⚠️ Block User</strong>
+                  <p>
+                    User will be prevented from accessing the gallery entirely.
+                  </p>
+                </div>
+              </div>
+
+              <div id="heirgapr-unrestricted-section" class="heirgapr-access-unrestricted-section">
+                <div class="heirgapr-unrestricted-info">
+                  <strong>✓ Unrestricted Access</strong>
+                  <p>
+                    User can access all photos in the gallery.
+                  </p>
+                </div>
+              </div>
+            </div>
+            <div class="modal-footer">
+              <div class="heirgapr-modal-spacer"></div>
+              <button type="button" class="btn btn-secondary" data-heirloom-dismiss="modal">Cancel</button>
+              <button type="button" class="btn btn-primary" id="heirgapr-restrictions-save" data-user-id="${user.id}">Apply</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    // Remove existing modal if any
+    const existingModal = document.getElementById('heirgapr-restrictions-modal');
+    if (existingModal) {
+      existingModal.closest('.heirloom-ui')?.remove();
+    }
+
+    // Insert new modal
+    document.body.insertAdjacentHTML('beforeend', modalHTML);
+
+    // Open modal using HeirloomUI
+    const modal = document.getElementById('heirgapr-restrictions-modal');
+    if (window.HeirloomUI && window.HeirloomUI.openModal) {
+      window.HeirloomUI.openModal(modal);
+    }
+
+    // Manual close handlers
+    const closeBtn = modal.querySelector('.btn-close');
+    const cancelBtn = modal.querySelector('.modal-footer [data-heirloom-dismiss="modal"]');
+    
+    const closeModal = () => {
+      modal.remove();
+      document.body.style.overflow = '';
+    };
+    
+    // Close on backdrop click
+    const backdrop = modal.closest('.modal-wrapper');
+    if (backdrop) {
+      backdrop.addEventListener('click', (e) => {
+        if (e.target === backdrop) {
+          closeModal();
+        }
+      });
+    }
+    
+    if (closeBtn) {
+      closeBtn.addEventListener('click', closeModal);
+    }
+    if (cancelBtn) {
+      cancelBtn.addEventListener('click', closeModal);
+    }
+
+    // Mode switching (Collections, Block, or Unrestricted)
+    const modeRadios = modal.querySelectorAll('input[name="access-mode"]');
+    const collectionsSection = modal.querySelector('#heirgapr-collections-section');
+    const blockSection = modal.querySelector('#heirgapr-block-section');
+    const unrestrictedSection = modal.querySelector('#heirgapr-unrestricted-section');
+    const applyBtn = document.getElementById('heirgapr-restrictions-save');
+
+    modeRadios.forEach(radio => {
+      radio.addEventListener('change', (e) => {
+        if (e.target.value === 'collections') {
+          collectionsSection.classList.add('show');
+          blockSection.classList.remove('show');
+          unrestrictedSection.classList.remove('show');
+          applyBtn.textContent = 'Apply';
+          applyBtn.disabled = false; // Will be updated by collection checkbox handler
+          updateNoSelectionMessage();
+        } else if (e.target.value === 'block') {
+          collectionsSection.classList.remove('show');
+          blockSection.classList.add('show');
+          unrestrictedSection.classList.remove('show');
+          applyBtn.textContent = 'Block User';
+          applyBtn.disabled = false;
+        } else {
+          collectionsSection.classList.remove('show');
+          blockSection.classList.remove('show');
+          unrestrictedSection.classList.add('show');
+          applyBtn.textContent = 'Remove Restrictions';
+          applyBtn.disabled = false;
+        }
+      });
+    });
+
+    // Initialize display based on current mode
+    const initialMode = modal.querySelector('input[name="access-mode"]:checked').value;
+    if (initialMode === 'collections') {
+      collectionsSection.classList.add('show');
+      blockSection.classList.remove('show');
+      unrestrictedSection.classList.remove('show');
+      applyBtn.textContent = 'Apply';
+    } else if (initialMode === 'block') {
+      collectionsSection.classList.remove('show');
+      blockSection.classList.add('show');
+      unrestrictedSection.classList.remove('show');
+      applyBtn.textContent = 'Block User';
+    } else {
+      collectionsSection.classList.remove('show');
+      blockSection.classList.remove('show');
+      unrestrictedSection.classList.add('show');
+      applyBtn.textContent = 'Remove Restrictions';
+    }
+
+    // Handle checkbox changes to disable/enable Apply button
+    const collectionsDiv = modal.querySelector('.heirgapr-restrictions-collections');
+    const checkboxes = collectionsDiv.querySelectorAll('input[type="checkbox"]');
+    
+    const updateNoSelectionMessage = () => {
+      const anyChecked = Array.from(checkboxes).some(cb => cb.checked);
+      // Disable Apply button if no collections selected
+      if (applyBtn && modal.querySelector('input[name="access-mode"]:checked').value === 'collections') {
+        applyBtn.disabled = !anyChecked;
+      }
+    };
+    
+    checkboxes.forEach(checkbox => {
+      checkbox.addEventListener('change', updateNoSelectionMessage);
+    });
+    updateNoSelectionMessage();
+
+    // Save handler
+    const saveBtn = document.getElementById('heirgapr-restrictions-save');
+    if (saveBtn) {
+      saveBtn.addEventListener('click', () => {
+        const selectedMode = modal.querySelector('input[name="access-mode"]:checked').value;
+        if (selectedMode === 'block') {
+          blockUser(userId, closeModal);
+        } else if (selectedMode === 'unrestricted') {
+          saveUserRestrictions(userId, modal, closeModal, true);
+        } else {
+          saveUserRestrictions(userId, modal, closeModal);
+        }
+      });
+    }
+  });
+}
+
+// ============================================
+// SAVE USER RESTRICTIONS
+// ============================================
+function saveUserRestrictions(userId, modal, closeModal, removeAll = false) {
+  let collectionIds = [];
+
+  if (!removeAll) {
+    // Collect selected collection IDs
+    const collectionsDiv = modal.querySelector('.heirgapr-restrictions-collections');
+    const checkboxes = collectionsDiv.querySelectorAll('input[type="checkbox"]:checked');
+    collectionIds = Array.from(checkboxes).map(cb => {
+      // Extract ID from name: collection_123 -> 123
+      return parseInt(cb.name.replace('collection_', ''));
+    });
+
+    // Validate: must select at least one collection
+    if (collectionIds.length === 0) {
+      showToast('Please select at least one collection to apply restrictions', 'error');
+      return;
+    }
+  }
+
+  // Send AJAX request
+  ajax('heirgapr_set_user_restrictions', {
+    user_id: userId,
+    collection_ids: collectionIds
+  }).then(res => {
+    if (handleAjaxError(res)) {
+      return;
+    }
+
+    if (res.success) {
+      const message = removeAll ? 'All restrictions removed from user' : res.data.message;
+      showToast(message, 'success');
+      if (res.data.disabled_caps && res.data.disabled_caps.length > 0) {
+        showToast('Disabled capabilities: ' + res.data.disabled_caps.join(', '), 'info');
+      }
+      
+      // Update user row badge immediately without full reload
+      updateUserRowBadge(userId, removeAll ? 'unrestricted' : 'restricted');
+      
+      // Close modal
+      closeModal();
+      
+      // Reload users in background to keep in sync
+      loadUsers();
+    } else {
+      showToast('Error: ' + (res.data?.message || 'Failed to save restrictions'), 'error');
+    }
+  });
+}
+
+// ============================================
+// BLOCK USER
+// ============================================
+function blockUser(userId, closeModal) {
+  // Call existing block user functionality
+  ajax('heirgapr_block_user_access', {
+    user_id: userId
+  }).then(res => {
+    if (handleAjaxError(res)) {
+      return;
+    }
+
+    if (res.success) {
+      showToast(res.data.message || 'User blocked successfully', 'success');
+      
+      // Update user row badge immediately
+      updateUserRowBadge(userId, 'blocked');
+      
+      // Close modal
+      closeModal();
+      
+      // Reload users in background to keep in sync
+      loadUsers();
+    } else {
+      showToast('Error: ' + (res.data?.message || 'Failed to block user'), 'error');
+    }
+  });
+}
+
+// ============================================
+// UPDATE USER ROW BADGE
+// ============================================
+function updateUserRowBadge(userId, status) {
+  const userRow = document.querySelector(`tr[data-user-id="${userId}"]`);
+  if (!userRow) return;
+  
+  const nameCell = userRow.querySelector('.heirgapr-user-col-name');
+  if (!nameCell) return;
+  
+  // Remove existing badge if any
+  const existingBadge = nameCell.querySelector('.heirgapr-user-badge');
+  if (existingBadge) {
+    existingBadge.remove();
+  }
+  
+  // Add new badge if status requires one
+  if (status === 'blocked') {
+    const badge = document.createElement('div');
+    badge.className = 'heirgapr-user-badge heirgapr-user-badge-blocked';
+    badge.textContent = 'Blocked';
+    nameCell.appendChild(badge);
+  } else if (status === 'restricted') {
+    const badge = document.createElement('div');
+    badge.className = 'heirgapr-user-badge heirgapr-user-badge-restricted';
+    badge.textContent = 'Restricted';
+    nameCell.appendChild(badge);
+  }
+  // If 'unrestricted', just remove the badge (already done above)
 }
 
 // ========================================
@@ -2340,7 +2749,8 @@ function applyFilterFieldsVisibility() {
       'date': 'heirgapr-filter-year',
       'albums': 'heirgapr-filter-album',
       'people': 'heirgapr-filter-people',
-      'location': 'heirgapr-filter-location'
+      'location': 'heirgapr-filter-location',
+      'caption': 'heirgapr-filter-caption'
     };
 
     // Apply visibility to each field
@@ -2491,7 +2901,7 @@ const itemsById = new Map();
 let page = 1;
 let hasMore = true;
 let totalImageCount = 0;  // Store total count from API
-const currentFilters = { year: 'all', album: 'all', person: 'all', loc: '' };
+const currentFilters = { year: 'all', album: 'all', person: 'all', loc: '', collection: 'all', caption: '' };
 let currentSort = 'post_date_desc';  // Track current sort order (Upload Date - Newest)
 let isSoftDeleted = false;  // Toggle trash mode on/off
 let deletedImageCount = 0;  // Cached count of deleted images
@@ -2545,7 +2955,10 @@ function handleFileSelectionGlobal(files) {
   const importLog = document.getElementById('heirgapr-import-log');
   const processingLogDiv = document.getElementById('heirgapr-processing-log');
   if (importLog) importLog.innerHTML = '';
-  if (processingLogDiv) processingLogDiv.style.display = 'none';
+  if (processingLogDiv) {
+    processingLogDiv.classList.add('heirgapr-hidden');
+    processingLogDiv.classList.remove('heirgapr-is-visible');
+  }
   
   for (let file of files) {
     window.uploadQueue.push({
@@ -2572,11 +2985,13 @@ function renderUploadQueueGlobal() {
   }
   
   if (window.uploadQueue.length === 0) {
-    uploadQueueDiv.style.display = 'none';
+    uploadQueueDiv.classList.remove('heirgapr-is-visible');
+    uploadQueueDiv.classList.add('heirgapr-hidden');
     return;
   }
   
-  uploadQueueDiv.style.display = 'block';
+  uploadQueueDiv.classList.add('heirgapr-is-visible');
+  uploadQueueDiv.classList.remove('heirgapr-hidden');
   
   // Update count
   const countEl = document.getElementById('heirgapr-queue-count');
@@ -2608,200 +3023,6 @@ function renderUploadQueueGlobal() {
 window.handleFileSelection = handleFileSelectionGlobal;
 window.renderUploadQueue = renderUploadQueueGlobal;
 
-
-
-// Global placeholder for handleUploadStart - defined with lazy DOM lookup
-window.handleUploadStart = async function() {
-
-  
-  // Lazy lookup of DOM elements each time (they may not exist until DOMContentLoaded)
-  const uploadQueueDiv = document.getElementById('heirgapr-upload-queue');
-  const uploadListDiv = document.getElementById('heirgapr-upload-list');
-  const uploadStartBtn = document.getElementById('heirgapr-upload-start');
-  const uploadClearBtn = document.getElementById('heirgapr-upload-clear');
-  const processingProgressDiv = document.getElementById('heirgapr-processing-progress');
-  const progressFill = document.getElementById('heirgapr-progress-fill');
-  const progressText = document.getElementById('heirgapr-progress-text');
-  const successCount = document.getElementById('heirgapr-success-count');
-  const duplicateCount = document.getElementById('heirgapr-duplicate-count');
-  const errorCount = document.getElementById('heirgapr-error-count');
-  const importLog = document.getElementById('heirgapr-import-log');
-  
-  if (!uploadQueueDiv || !processingProgressDiv) {
-    return;
-  }
-  
-  if (window.uploadQueue.length === 0) {
-    if (typeof showToast === 'function') {
-      showToast('No files to process', 'warning');
-    }
-    return;
-  }
-
-  uploadQueueDiv.style.display = 'none';
-  processingProgressDiv.style.display = 'block';
-  if (uploadStartBtn) uploadStartBtn.disabled = true;
-  if (uploadClearBtn) uploadClearBtn.disabled = true;
-
-  let successCount_val = 0;
-  let duplicateCount_val = 0;
-  let errorCount_val = 0;
-  let errors = [];
-
-
-
-  // Process each file
-  for (let i = 0; i < window.uploadQueue.length; i++) {
-    const item = window.uploadQueue[i];
-
-    if (item.status === 'success' || item.status === 'duplicate') {
-      successCount_val++;
-      continue;
-    }
-
-    item.status = 'uploading';
-    if (progressText) progressText.textContent = `Processing ${i + 1} of ${window.uploadQueue.length}...`;
-    
-    const formData = new FormData();
-    formData.append('action', 'heirgapr_upload_file');
-    formData.append('security', window.heirgapr_admin_nonce || '');
-    formData.append('file', item.file);
-
-    try {
-      const formData = new FormData();
-      formData.append('action', 'heirgapr_upload_file');
-      formData.append('file', item.file);
-      if (heirgaprDashboard?.nonce) {
-        formData.append('security', heirgaprDashboard.nonce);
-      }
-      
-      const response = await fetch(heirgaprDashboard.ajax, {
-        method: 'POST',
-        body: formData
-      });
-
-      const data = await response.json();
-
-      if (data.success) {
-        item.status = 'success';
-        successCount_val++;
-        
-        // Extract EXIF in background (non-blocking)
-        if (data.data?.attachment_id) {
-          fetch(heirgaprDashboard.ajax, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: new URLSearchParams({
-              action: 'heirgapr_extract_exif',
-              post_id: data.data.attachment_id,
-              security: heirgaprDashboard.nonce || ''
-            })
-          }).catch(err => {});
-        }
-      } else if (data.data?.code === 'duplicate') {
-        // Duplicate is not a failure, it's informational
-        item.status = 'duplicate';
-        duplicateCount_val++;
-      } else {
-        item.status = 'error';
-        item.error = data.data?.message || data.error || 'Upload failed';
-        errorCount_val++;
-      }
-    } catch (error) {
-      item.status = 'error';
-      item.error = error.message;
-      errorCount_val++;
-      errors.push(`❌ ${item.name}: Network error - ${error.message}`);
-    }
-
-    // Update counts and progress
-    if (successCount) successCount.textContent = successCount_val;
-    if (duplicateCount) duplicateCount.textContent = duplicateCount_val;
-    if (errorCount) errorCount.textContent = errorCount_val;
-
-    const progress = Math.round(((i + 1) / window.uploadQueue.length) * 100);
-    if (progressFill) {
-      progressFill.textContent = progress + '%';
-      progressFill.style.width = progress + '%';
-    }
-    
-    renderUploadQueueGlobal();
-  }
-
-  if (uploadStartBtn) uploadStartBtn.disabled = false;
-  if (uploadClearBtn) uploadClearBtn.disabled = false;
-  if (progressText) progressText.textContent = '✓ Processing complete!';
-
-  let toastMessage = `✓ Imported: ${successCount_val}`;
-  if (duplicateCount_val > 0) toastMessage += ` • ⚠️ Duplicates: ${duplicateCount_val}`;
-  if (errorCount_val > 0) toastMessage += ` • ❌ Errors: ${errorCount_val}`;
-  
-  const toastType = errorCount_val > 0 ? 'warning' : 'success';
-  if (typeof showToast === 'function') {
-    showToast(toastMessage, toastType);
-  }
-
-  // Populate detailed import log with results
-  if (importLog) {
-    const logHTML = window.uploadQueue.map(item => {
-      let icon = '✓';
-      let color = '#059669';
-      let status = 'Imported';
-      
-      if (item.status === 'duplicate') {
-        icon = '⚠️';
-        color = '#f59e0b';
-        status = 'Duplicate (already in gallery)';
-      } else if (item.status === 'error') {
-        icon = '❌';
-        color = '#dc2626';
-        status = item.error || 'Failed';
-      }
-      
-      return `<div style="padding:8px;border-bottom:1px solid #e5e7eb;display:flex;align-items:flex-start;gap:10px;">
-        <span style="font-size:16px;flex-shrink:0;">${icon}</span>
-        <div style="flex:1;min-width:0;">
-          <p style="margin:0;font-weight:500;font-size:13px;word-break:break-word;">${escapeHtml(item.name)}</p>
-          <p style="margin:2px 0 0 0;font-size:12px;color:${color};">${status}</p>
-        </div>
-      </div>`;
-    }).join('');
-    
-    importLog.innerHTML = logHTML;
-  }
-  
-  // Show the processing log area with details (expanded by default)
-  const processingLogDiv = document.getElementById('heirgapr-processing-log');
-  const toggleDetailsBtn = document.getElementById('heirgapr-toggle-details');
-  if (processingLogDiv) processingLogDiv.style.display = 'block';
-  if (importLog) importLog.style.display = 'block';
-  if (toggleDetailsBtn) toggleDetailsBtn.textContent = 'Hide Details'; // Show it's expanded
-
-  // Hide upload queue immediately
-  if (uploadQueueDiv) uploadQueueDiv.style.display = 'none';
-  
-  // Update the heading to show results
-  const progressHeading = processingProgressDiv?.querySelector('h3');
-  if (progressHeading) {
-    progressHeading.textContent = '✓ Upload Results';
-  }
-  
-  // Hide the progress bar after a delay (keeps stats and details visible)
-  const hideDelay = errorCount_val > 0 ? 5000 : 2000;
-  setTimeout(() => {
-    // Hide progress bar but keep stats and import log visible
-    const progressBar = processingProgressDiv?.querySelector('.heirgapr-progress-bar');
-    const progressText = processingProgressDiv?.querySelector('#heirgapr-progress-text');
-    if (progressBar) progressBar.style.display = 'none';
-    if (progressText) progressText.style.display = 'none';
-    window.uploadQueue = [];
-    
-    if (typeof load === 'function' && successCount_val > 0) {
-      load(true);
-    }
-  }, hideDelay);
-};
-
 // Attach upload button listeners immediately (outside DOMContentLoaded so they're always active)
 document.addEventListener('click', (e) => {
   // Only check for upload buttons - be very specific
@@ -2824,6 +3045,8 @@ document.addEventListener('click', (e) => {
     }
     if (typeof window.handleUploadStart === 'function') {
       window.handleUploadStart();
+    } else {
+      pendingUploadStart = true;
     }
   }
   
@@ -2836,12 +3059,28 @@ document.addEventListener('click', (e) => {
     const importLog = document.getElementById('heirgapr-import-log');
     const processingLogDiv = document.getElementById('heirgapr-processing-log');
     if (importLog) importLog.innerHTML = '';
-    if (processingLogDiv) processingLogDiv.style.display = 'none';
+    if (processingLogDiv) processingLogDiv.classList.add('heirgapr-hidden');
     
     if (typeof renderUploadQueueGlobal === 'function') {
       renderUploadQueueGlobal();
     }
   }
+});
+
+// Attach queue toggle listener for collapsing/expanding file list
+document.addEventListener('click', (e) => {
+  const toggle = e.target.closest('#heirgapr-queue-toggle');
+  if (!toggle) return;
+  
+  e.preventDefault();
+  e.stopPropagation();
+  
+  const wrapper = document.getElementById('heirgapr-upload-list-wrapper');
+  if (!wrapper) return;
+  
+  // Toggle the .visible class to show/hide the list
+  wrapper.classList.toggle('visible');
+  toggle.classList.toggle('open');
 });
 
 // ===== SHARING FUNCTIONS (GLOBAL SCOPE - OUTSIDE DOMContentLoaded) =====
@@ -3339,6 +3578,325 @@ document.addEventListener('DOMContentLoaded', async function () {
 
   // All gallery logic, variables, and event listeners will be restored here.
 
+  // ===== UPLOAD HANDLER - MUST RUN BEFORE GRID CHECK =====
+  // This runs even if there's no gallery grid (e.g., on dashboard pages)
+  
+  // Set up nonce for AJAX requests
+  if (typeof heirgaprDashboard !== 'undefined' && heirgaprDashboard.nonce) {
+    window.heirgapr_admin_nonce = heirgaprDashboard.nonce;
+  } else {
+    const nonceInput = document.getElementById('heirgapr-admin-nonce');
+    if (nonceInput) {
+      window.heirgapr_admin_nonce = nonceInput.value;
+    }
+  }
+  
+  // DOM elements for upload
+  const uploadStartBtn = document.getElementById('heirgapr-upload-start');
+  const uploadClearBtn = document.getElementById('heirgapr-upload-clear');
+  const progressFill = document.getElementById('heirgapr-progress-fill');
+  const progressText = document.getElementById('heirgapr-progress-text');
+  const successCount = document.getElementById('heirgapr-success-count');
+  const errorCount = document.getElementById('heirgapr-error-count');
+  const importLog = document.getElementById('heirgapr-import-log');
+  const toggleDetailsBtn = document.getElementById('heirgapr-toggle-details');
+  const processingLogDiv = document.getElementById('heirgapr-processing-log');
+
+  // Ensure import log is hidden on page load
+  if (importLog) {
+    importLog.classList.add('heirgapr-hidden');
+    importLog.classList.remove('heirgapr-is-visible');
+  }
+
+  /**
+   * Convert HEIC/HEIF to JPEG using createImageBitmap() (modern browsers)
+   * If browser doesn't support it, upload as-is and let server handle it
+   */
+  async function convertHeicToJpeg(file) {
+    // Not HEIC/HEIF - no conversion needed
+    if (file.type !== 'image/heic' && file.type !== 'image/heif') {
+      return { success: true, blob: null, error: null };
+    }
+
+    try {
+      // Use createImageBitmap - works in Safari, Chrome, Firefox for HEIC
+      const imageBitmap = await createImageBitmap(file);
+      
+      // Convert to JPEG via canvas
+      const canvas = document.createElement('canvas');
+      canvas.width = imageBitmap.width;
+      canvas.height = imageBitmap.height;
+      
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(imageBitmap, 0, 0);
+      
+      // Convert to blob
+      const blob = await new Promise(resolve => {
+        canvas.toBlob(resolve, 'image/jpeg', 0.95);
+      });
+      
+      return { success: true, blob: blob, error: null };
+      
+    } catch (error) {
+      // Browser can't convert - just upload HEIC as-is
+      // Server or WordPress will handle it
+      return { success: true, blob: null, error: null };
+    }
+  }
+
+  window.handleUploadStart = async function() {
+    
+    const uploadUrl = heirgaprDashboard?.ajax;
+    
+    if (!uploadUrl) {
+      console.error('[ERROR] AJAX URL not available');
+      return;
+    }
+    
+    // Switch to Step 2: hide Step 1, show Step 2, scroll to top
+    const step1 = document.getElementById('heirgapr-upload-step-1');
+    const step2 = document.getElementById('heirgapr-upload-step-2');
+    
+    if (step1) {
+      step1.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      step1.classList.add('heirgapr-hidden');
+      step1.classList.remove('heirgapr-is-visible');
+    }
+    if (step2) {
+      step2.classList.remove('heirgapr-hidden');
+      step2.classList.add('heirgapr-is-visible');
+    }
+    
+    uploadStartBtn.disabled = true;
+    uploadClearBtn.disabled = true;
+    
+    let successCount_val = 0;
+    let errorCount_val = 0;
+    
+    // Add loading animation to progress text
+    if (progressText) {
+      progressText.classList.add('is-loading');
+    }
+    
+    // Helper function
+    const escape = (text) => {
+      const div = document.createElement('div');
+      div.textContent = text;
+      return div.innerHTML;
+    };
+    
+    if (importLog) importLog.innerHTML = '';
+    if (processingLogDiv) processingLogDiv.classList.remove('heirgapr-hidden');
+    if (toggleDetailsBtn) toggleDetailsBtn.style.display = 'inline-block';
+
+    // PRE-PROCESS HEIC FILES: Convert to JPEG or mark for error
+    for (let i = 0; i < window.uploadQueue.length; i++) {
+      const item = window.uploadQueue[i];
+      
+      if (item.file.type === 'image/heic' || item.file.type === 'image/heif') {
+        try {
+          const result = await convertHeicToJpeg(item.file);
+          
+          if (!result.success) {
+            // Only mark as error if success is explicitly false
+            item.status = 'error';
+            item.error = result.error || 'Could not process HEIC file';
+            errorCount_val++;
+            console.error('[Upload] HEIC conversion error:', item.name, result.error);
+            if (importLog) {
+              importLog.innerHTML += '<div style="padding:8px;border-left:4px solid #dc2626;background:#fef2f2;margin-bottom:4px;"><strong>✗ ' + escape(item.name) + '</strong><br><small>' + escape(result.error) + '</small></div>';
+            }
+          } else if (result.blob) {
+            // Conversion successful - use converted JPEG
+            const newFileName = item.name.replace(/\.heic$/i, '.jpg').replace(/\.heif$/i, '.jpg');
+            item.file = new File([result.blob], newFileName, { type: 'image/jpeg' });
+            item.name = newFileName;
+          } else {
+            // success: true but blob: null = browser can't convert, upload HEIC as-is
+          }
+        } catch (error) {
+          // Unexpected error during conversion
+          item.status = 'error';
+          item.error = 'Unexpected error during conversion: ' + error.message;
+          errorCount_val++;
+          console.error('[Upload] Unexpected error converting HEIC:', item.name, error);
+          if (importLog) {
+            importLog.innerHTML += '<div style="padding:8px;border-left:4px solid #dc2626;background:#fef2f2;margin-bottom:4px;"><strong>✗ ' + escape(item.name) + '</strong><br><small>Unexpected error during conversion</small></div>';
+          }
+        }
+      }
+    }
+    
+    for (let i = 0; i < window.uploadQueue.length; i++) {
+      const item = window.uploadQueue[i];
+      
+      // Skip items that already have errors (e.g., HEIC conversion failed)
+      if (item.status === 'error') {
+        continue;
+      }
+      
+      const percent = Math.round((i / window.uploadQueue.length) * 100);
+      
+      if (progressFill) {
+        progressFill.style.width = percent + '%';
+        progressFill.textContent = percent + '%';
+      }
+      if (progressText) {
+        progressText.textContent = 'Uploading: ' + (i + 1) + ' of ' + window.uploadQueue.length;
+      }
+      
+      try {
+        const formData = new FormData();
+        formData.append('action', 'heirgapr_upload_file');
+        formData.append('security', window.heirgapr_admin_nonce);
+        formData.append('file', item.file);
+        
+        // Add destination collection and album
+        const collectionSelect = document.getElementById('heirgapr-destination-collection');
+        const albumSelect = document.getElementById('heirgapr-destination-album');
+        if (collectionSelect) {
+          formData.append('collection_id', collectionSelect.value || 0);
+        }
+        if (albumSelect) {
+          formData.append('album_id', albumSelect.value || 0);
+        }
+        
+        const response = await fetch(uploadUrl, {
+          method: 'POST',
+          body: formData
+        });
+        
+        const result = await response.json();
+        
+        if (result.success) {
+          item.status = 'success';
+          successCount_val++;
+          if (importLog) {
+            importLog.innerHTML += '<div style="padding:8px;border-left:4px solid #059669;background:#ecfdf5;margin-bottom:4px;"><strong>✓ ' + escape(item.name) + '</strong></div>';
+          }
+        } else {
+          item.status = 'error';
+          errorCount_val++;
+          console.error('[Upload] Server error for', item.name, ':', result);
+          if (importLog) {
+            const errMsg = result.data && result.data.message ? result.data.message : (result.message || 'Unknown error');
+            console.log('[Upload] Error message displayed:', errMsg);
+            importLog.innerHTML += '<div style="padding:8px;border-left:4px solid #dc2626;background:#fef2f2;margin-bottom:4px;"><strong>✗ ' + escape(item.name) + '</strong><br><small>' + escape(errMsg) + '</small></div>';
+          }
+        }
+      } catch (error) {
+        item.status = 'error';
+        errorCount_val++;
+        if (importLog) {
+          importLog.innerHTML += '<div style="padding:8px;border-left:4px solid #dc2626;background:#fef2f2;margin-bottom:4px;"><strong>✗ ' + escape(item.name) + '</strong><br><small>Network error</small></div>';
+        }
+      }
+    }
+    
+    // Update counters once after all uploads complete
+    if (successCount) successCount.textContent = successCount_val;
+    if (errorCount) errorCount.textContent = errorCount_val;
+    
+    if (progressFill) {
+      progressFill.style.width = '100%';
+      progressFill.textContent = '100%';
+    }
+    if (progressText) {
+      progressText.textContent = 'Complete!';
+      // Remove glow when complete
+      progressText.classList.remove('is-loading');
+    }
+    
+    // Show the "Upload Again" button (use inline style to override any hidden classes)
+    const uploadAgainSection = document.getElementById('heirgapr-upload-again-section');
+    if (uploadAgainSection) {
+      uploadAgainSection.style.display = 'block';
+      uploadAgainSection.style.visibility = 'visible';
+    }
+    
+    uploadStartBtn.disabled = false;
+    uploadClearBtn.disabled = false;
+  };
+
+  if (pendingUploadStart && window.uploadQueue.length > 0) {
+    window.handleUploadStart();
+    pendingUploadStart = false;
+  }
+
+  // ===== END UPLOAD HANDLER =====
+
+  // Upload Again button - reset for next upload
+  document.addEventListener('click', (e) => {
+    try {
+      const uploadAgainBtn = e.target.closest('#heirgapr-upload-again');
+      if (!uploadAgainBtn) return;
+      
+      console.log('[Upload Again] Button clicked');
+      
+      // Reset progress bar and stats
+      const progressFill = document.getElementById('heirgapr-progress-fill');
+      const progressText = document.getElementById('heirgapr-progress-text');
+      const successCount = document.getElementById('heirgapr-success-count');
+      const errorCount = document.getElementById('heirgapr-error-count');
+      
+      if (progressFill) {
+        progressFill.textContent = '0%';
+        progressFill.style.width = '0%';
+      }
+      if (progressText) {
+        progressText.textContent = 'Starting...';
+        // Remove glow
+        progressText.classList.remove('is-loading');
+      }
+      if (progressText) {
+        progressText.textContent = 'Starting...';
+      }
+      if (successCount) successCount.textContent = '0';
+      if (errorCount) errorCount.textContent = '0';
+      
+      // Hide and clear the import log
+      const importLog = document.getElementById('heirgapr-import-log');
+      if (importLog) {
+        importLog.classList.add('heirgapr-hidden');
+        importLog.classList.remove('heirgapr-is-visible');
+        importLog.innerHTML = '';
+      }
+      
+      // Reset toggle details button text
+      const toggleDetailsBtn = document.getElementById('heirgapr-toggle-details');
+      if (toggleDetailsBtn) {
+        toggleDetailsBtn.textContent = 'Show Details';
+      }
+      
+      // Switch back to Step 1: hide Step 2, show Step 1, scroll to top
+      const step1 = document.getElementById('heirgapr-upload-step-1');
+      const step2 = document.getElementById('heirgapr-upload-step-2');
+      
+      if (step1) {
+        step1.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        step1.classList.remove('heirgapr-hidden');
+        step1.classList.add('heirgapr-is-visible');
+      }
+      if (step2) {
+        step2.classList.add('heirgapr-hidden');
+        step2.classList.remove('heirgapr-is-visible');
+      }
+      
+      // Clear the upload queue and hide it
+      window.uploadQueue = [];
+      const uploadQueueDiv = document.getElementById('heirgapr-upload-queue');
+      if (uploadQueueDiv) {
+        uploadQueueDiv.classList.add('heirgapr-hidden');
+        uploadQueueDiv.classList.remove('heirgapr-is-visible');
+      }
+      if (typeof renderUploadQueueGlobal === 'function') {
+        renderUploadQueueGlobal();
+      }
+    } catch (err) {
+      // Silently handle Upload Again button errors
+    }
+  });
+
   // DOM elements: define FIRST so all functions can use them
   const grid = document.getElementById('heirgapr-grid');
   
@@ -3358,6 +3916,7 @@ document.addEventListener('DOMContentLoaded', async function () {
   const gridSizeSlider = document.getElementById('heirgapr-grid-size');
 
   // --- Gallery variables are now defined globally (around line 1500) so all functions can access them ---
+
 
   // --- If this is a public share, set filters based on share type ---
   if (window.HEIRLOOM_LIMITS?.isPublicAccess && window.HEIRLOOM_LIMITS?.shareTargetId > 0) {
@@ -5610,38 +6169,17 @@ document.addEventListener('DOMContentLoaded', async function () {
       return;
     }
     
-    // First, check if restoring would create a duplicate
-    ajax('heirgapr_check_restore_duplicate', { id: activeId }).then(res => {
-      if (handleAjaxError(res)) return;
-      
-      if (res.success && res.data?.has_duplicate) {
-        // Duplicate detected - show warning with option to proceed
-        const uploadDate = res.data.duplicate_upload_date || 'unknown';
-        showConfirmModal(
-          'Duplicate Detected',
-          `This image already exists in your gallery<br>Uploaded: ${uploadDate}`,
-          () => {
-            // User clicked "Restore Anyway" - proceed with restore
-            proceedWithRestore();
-          },
-          'Restore Anyway',
-          'Cancel',
-          'btn-primary'
-        );
-      } else {
-        // No duplicate - show regular confirmation and restore
-        showConfirmModal(
-          'Restore Image?',
-          'This will restore the image back to your gallery.',
-          () => {
-            proceedWithRestore();
-          },
-          'Restore',
-          'Cancel',
-          'btn-primary'
-        );
-      }
-    });
+    // Show restore confirmation (no duplicate check - duplicates allowed)
+    showConfirmModal(
+      'Restore Image?',
+      'This will restore the image back to your gallery.',
+      () => {
+        proceedWithRestore();
+      },
+      'Restore',
+      'Cancel',
+      'btn-primary'
+    );
     
     // Helper to perform the actual restore after user confirms
     function proceedWithRestore() {
@@ -6758,6 +7296,7 @@ document.addEventListener('DOMContentLoaded', async function () {
           });
         }
         
+        
         // Handle close button
         const closeBtn = document.getElementById('heirgapr-delete-close');
         if (closeBtn) {
@@ -6823,6 +7362,7 @@ document.addEventListener('DOMContentLoaded', async function () {
       
       // Collect standard field values from the modal dynamically
       // Standard fields have IDs like heirgapr-{field_key}
+      // Modal is dynamically rendered by renderEditField(), which uses field.field_key to generate IDs
       const standardFieldMap = {
         'title': 'title',
         'caption': 'caption',
@@ -6831,11 +7371,27 @@ document.addEventListener('DOMContentLoaded', async function () {
       };
       
       Object.entries(standardFieldMap).forEach(([fieldKey, metaKey]) => {
-        const input = document.getElementById(`heirgapr-${fieldKey}`);
+        const input = document.getElementById(`heirgapr-${metaKey}`);
+        console.log(`Looking for #heirgapr-${metaKey}:`, input);
         if (input) {
-          metadata[metaKey] = input.value || '';
+          console.log('  - Found element:', {
+            tagName: input.tagName,
+            type: input.type,
+            value: input.value,
+            textContent: input.textContent,
+            innerHTML: input.innerHTML,
+            className: input.className
+          });
+          const finalValue = input.value || input.textContent || '';
+          metadata[fieldKey] = finalValue;
+          console.log(`  - Set metadata[${fieldKey}] = "${finalValue}"`);
+        } else {
+          console.log('  - Element NOT FOUND');
         }
       });
+      
+      // DEBUG: Log metadata collection
+      console.log('Collected metadata before save:', metadata);
       
       // Special handling for date field: detect which mode is active and collect appropriate values
       // Look for any date section that has the heirgapr-visible class
@@ -8508,6 +9064,8 @@ document.addEventListener('DOMContentLoaded', async function () {
       album: currentFilters.album,
       person: currentFilters.person,
       loc: currentFilters.loc,
+      collection: currentFilters.collection,
+      caption: currentFilters.caption,
       sort: currentSort,
       isSoftDeleted: isSoftDeleted
     };
@@ -8919,6 +9477,24 @@ document.addEventListener('DOMContentLoaded', async function () {
           // Silently handle error
         });
 
+    // Refresh collection dropdown
+    ajax('heirgapr_get_collections', {}).then(res => {
+      if (res.success && res.data && res.data.collections && res.data.collections.length > 0) {
+        const collectionDropdown = document.getElementById('heirgapr-collection');
+        if (collectionDropdown) {
+          collectionDropdown.innerHTML = '<option value="all">All Collections</option>';
+          res.data.collections.forEach(collection => {
+            const option = document.createElement('option');
+            option.value = collection.ID;
+            option.textContent = collection.name;
+            collectionDropdown.appendChild(option);
+          });
+        }
+      }
+    }).catch(err => {
+          // Silently handle error
+        });
+
     // Refresh album dropdown (pass current trash mode state and include zero-engagement albums)
     ajax('heirgapr_get_albums', { show_deleted: isSoftDeleted, include_zero_engagement: true }).then(res => {
       if (res.success && res.data.albums) {
@@ -8976,18 +9552,24 @@ document.addEventListener('DOMContentLoaded', async function () {
       currentFilters.album = 'all';
       currentFilters.person = 'all';
       currentFilters.loc = '';
+      currentFilters.collection = 'all';
+      currentFilters.caption = '';
       
       // Reset filter UI
       const yearDropdown = document.getElementById('heirgapr-year');
       const albumDropdown = document.getElementById('heirgapr-album');
       const personDropdown = document.getElementById('heirgapr-person');
+      const collectionDropdown = document.getElementById('heirgapr-collection');
       const locInput = document.getElementById('heirgapr-loc');
+      const captionInput = document.getElementById('heirgapr-caption-filter');
       const breadcrumbPills = document.getElementById('heirgapr-breadcrumb-pills');
       
       if (yearDropdown) yearDropdown.value = 'all';
       if (albumDropdown) albumDropdown.value = 'all';
       if (personDropdown) personDropdown.value = 'all';
+      if (collectionDropdown) collectionDropdown.value = 'all';
       if (locInput) locInput.value = '';
+      if (captionInput) captionInput.value = '';
       if (breadcrumbPills) breadcrumbPills.innerHTML = '';
       
       // Re-render breadcrumbs to reflect cleared filters
@@ -9133,6 +9715,60 @@ document.addEventListener('DOMContentLoaded', async function () {
     }
   }
 
+  // Collection dropdown filter - auto filter on change
+  const collectionDropdown = document.getElementById('heirgapr-collection');
+  if (collectionDropdown) {
+    collectionDropdown.addEventListener('change', () => {
+      console.log('[DEBUG] Collection dropdown changed, value:', collectionDropdown.value);
+      currentFilters.collection = collectionDropdown.value;
+      currentFilters.album = 'all'; // Reset album filter when collection changes
+      
+      const albumDropdown = document.getElementById('heirgapr-album');
+      if (albumDropdown) {
+        albumDropdown.value = 'all'; // Reset album dropdown to 'all'
+      }
+      
+      console.log('[DEBUG] currentFilters.collection set to:', currentFilters.collection);
+      
+      // Refresh album dropdown to show only albums in the selected collection
+      if (currentFilters.collection !== 'all') {
+        ajax('heirgapr_get_albums_for_collection_picker', { collection_id: currentFilters.collection }).then(res => {
+          const albums = getCollectionPickerAlbums(res);
+          const albumDropdown = document.getElementById('heirgapr-album');
+          if (albumDropdown) {
+            albumDropdown.innerHTML = '<option value="all">All Albums</option>';
+            albums.forEach(album => {
+              // Only include albums that are in the collection
+              if (album.in_collection) {
+                const option = document.createElement('option');
+                option.value = album.id;
+                option.textContent = album.name;
+                albumDropdown.appendChild(option);
+              }
+            });
+          }
+        }).catch(err => {
+          console.error('Error loading collection albums:', err);
+        });
+      } else {
+        // If collection is 'all', show all albums
+        refreshFilterDropdowns();
+      }
+      
+      renderBreadcrumbs();
+      load(true);
+    });
+    
+    // Hide collection dropdown for public shares
+    if (window.HEIRLOOM_LIMITS?.isPublicAccess) {
+      const wrapper = collectionDropdown.closest('.heirgapr-filter-collection');
+      if (wrapper) {
+        wrapper.style.display = 'none';
+
+      }
+    }
+  }
+
   // Album dropdown filter - auto filter on change
   const albumDropdown = document.getElementById('heirgapr-album');
   if (albumDropdown) {
@@ -9180,6 +9816,8 @@ document.addEventListener('DOMContentLoaded', async function () {
       currentFilters.album = 'all';
       currentFilters.person = 'all';
       currentFilters.loc = '';
+      currentFilters.collection = 'all';
+      currentFilters.caption = '';
       
       // Reset dropdown values
       if (yearDropdown) yearDropdown.value = 'all';
@@ -9189,9 +9827,17 @@ document.addEventListener('DOMContentLoaded', async function () {
       const personDropdown = document.getElementById('heirgapr-person');
       if (personDropdown) personDropdown.value = 'all';
       
+      // Reset collection dropdown
+      const collectionDropdown = document.getElementById('heirgapr-collection');
+      if (collectionDropdown) collectionDropdown.value = 'all';
+      
       // Reset location input
       const locInput = document.getElementById('heirgapr-loc');
       if (locInput) locInput.value = '';
+      
+      // Reset caption input
+      const captionInput = document.getElementById('heirgapr-caption-filter');
+      if (captionInput) captionInput.value = '';
       
       // Reload gallery with all results
       load(true);
@@ -9225,6 +9871,33 @@ document.addEventListener('DOMContentLoaded', async function () {
     });
   }
 
+  // Caption search with debounce
+  const captionInput = document.getElementById('heirgapr-caption-filter');
+  let captionDebounceTimer = null;
+
+  function performCaptionFilter() {
+    const searchValue = captionInput.value.trim();
+    currentFilters.caption = searchValue;
+    renderBreadcrumbs();
+    load(true); // Reset and reload gallery with new filter
+  }
+
+  if (captionInput) {
+    captionInput.addEventListener('input', () => {
+      // Clear any existing timeout
+      if (captionDebounceTimer) {
+        clearTimeout(captionDebounceTimer);
+      }
+      
+      
+      // Set a new timeout for 500ms after the last keystroke
+      captionDebounceTimer = setTimeout(() => {
+        performCaptionFilter();
+        captionDebounceTimer = null;
+      }, 500);
+    });
+  }
+
   // Render breadcrumbs showing active filters
   function renderBreadcrumbs() {
     const breadcrumbContainer = document.getElementById('heirgapr-filter-breadcrumbs');
@@ -9241,6 +9914,17 @@ document.addEventListener('DOMContentLoaded', async function () {
         label: `Year: ${yearLabel}`,
         filterType: 'year',
         filterValue: currentFilters.year
+      });
+    }
+    
+    // Collection breadcrumb
+    if (currentFilters.collection && currentFilters.collection !== 'all') {
+      const collectionOption = Array.from(collectionDropdown.options).find(opt => opt.value === currentFilters.collection);
+      const collectionName = collectionOption ? collectionOption.text : currentFilters.collection;
+      pills.push({
+        label: `Collection: ${collectionName}`,
+        filterType: 'collection',
+        filterValue: currentFilters.collection
       });
     }
     
@@ -9276,6 +9960,15 @@ document.addEventListener('DOMContentLoaded', async function () {
       });
     }
     
+    // Caption breadcrumb
+    if (currentFilters.caption && currentFilters.caption.trim()) {
+      pills.push({
+        label: `Caption: ${currentFilters.caption}`,
+        filterType: 'caption',
+        filterValue: currentFilters.caption
+      });
+    }
+    
     // Update hasFilterTerms class on container
     if (breadcrumbContainer) {
       if (pills.length > 0) {
@@ -9305,6 +9998,10 @@ document.addEventListener('DOMContentLoaded', async function () {
         if (filterType === 'year') {
           currentFilters.year = 'all';
           if (yearDropdown) yearDropdown.value = 'all';
+        } else if (filterType === 'collection') {
+          currentFilters.collection = 'all';
+          const collectionDropdown = document.getElementById('heirgapr-collection');
+          if (collectionDropdown) collectionDropdown.value = 'all';
         } else if (filterType === 'album') {
           currentFilters.album = 'all';
           if (albumDropdown) albumDropdown.value = 'all';
@@ -9316,6 +10013,10 @@ document.addEventListener('DOMContentLoaded', async function () {
           currentFilters.loc = '';
           const locInput = document.getElementById('heirgapr-loc');
           if (locInput) locInput.value = '';
+        } else if (filterType === 'caption') {
+          currentFilters.caption = '';
+          const captionInput = document.getElementById('heirgapr-caption-filter');
+          if (captionInput) captionInput.value = '';
         }
         
         load(true);
@@ -9501,22 +10202,11 @@ document.addEventListener('DOMContentLoaded', async function () {
   const fileInput = document.getElementById('heirgapr-file-input');
   const uploadQueueDiv = document.getElementById('heirgapr-upload-queue');
   const uploadListDiv = document.getElementById('heirgapr-upload-list');
-  const uploadStartBtn = document.getElementById('heirgapr-upload-start');
-  const uploadClearBtn = document.getElementById('heirgapr-upload-clear');
   const processingProgressDiv = document.getElementById('heirgapr-processing-progress');
-  const progressFill = document.getElementById('heirgapr-progress-fill');
-  const progressText = document.getElementById('heirgapr-progress-text');
-  const successCount = document.getElementById('heirgapr-success-count');
-  const duplicateCount = document.getElementById('heirgapr-duplicate-count');
-  const errorCount = document.getElementById('heirgapr-error-count');
-  const importLog = document.getElementById('heirgapr-import-log');
-  const toggleDetailsBtn = document.getElementById('heirgapr-toggle-details');
-  const processingLogDiv = document.getElementById('heirgapr-processing-log');
 
-
-
-  // Dropzone handlers - handled by initializeUploadHandlers() function defined outside DOMContentLoaded
-  // to ensure they attach even though gallery.js loads in the footer after DOMContentLoaded fires
+  // Dropzone handlers - handled by initializeUploadHandlers() and initializeUploadDestination()
+  // functions defined outside DOMContentLoaded to ensure they attach even though gallery.js
+  // loads in the footer after DOMContentLoaded fires
 
   function handleFileSelection(files) {
     for (let file of files) {
@@ -9528,7 +10218,7 @@ document.addEventListener('DOMContentLoaded', async function () {
         status: 'pending'
       });
     }
-    renderUploadQueueGlobal();
+    renderUploadQueue();
   }
 
   // Expose to global scope so external handlers can call it
@@ -9536,11 +10226,13 @@ document.addEventListener('DOMContentLoaded', async function () {
 
   function renderUploadQueue() {
     if (window.uploadQueue.length === 0) {
-      uploadQueueDiv.style.display = 'none';
+      uploadQueueDiv.classList.remove('heirgapr-is-visible');
+      uploadQueueDiv.classList.add('heirgapr-hidden');
       return;
     }
     
-    uploadQueueDiv.style.display = 'block';
+    uploadQueueDiv.classList.add('heirgapr-is-visible');
+    uploadQueueDiv.classList.remove('heirgapr-hidden');
     document.getElementById('heirgapr-queue-count').textContent = window.uploadQueue.length;
     document.getElementById('heirgapr-queue-plural').textContent = window.uploadQueue.length !== 1 ? 's' : '';
     
@@ -9564,6 +10256,7 @@ document.addEventListener('DOMContentLoaded', async function () {
 
   // Expose to global scope
   window.renderUploadQueue = renderUploadQueue;
+  window.renderUploadQueueGlobal = renderUploadQueue;
 
   window.removeFromQueue = function(idx) {
     window.uploadQueue.splice(idx, 1);
@@ -9584,215 +10277,6 @@ document.addEventListener('DOMContentLoaded', async function () {
     return div.innerHTML;
   }
 
-  // Process files (unified upload logic)
-  window.handleUploadStart = async () => {
-
-    if (window.uploadQueue.length === 0) {
-
-      if (typeof showToast === 'function') {
-        showToast('No files to process', 'warning');
-      }
-      return;
-    }
-
-    uploadQueueDiv.style.display = 'none';
-    processingProgressDiv.style.display = 'block';
-    if (uploadStartBtn) uploadStartBtn.disabled = true;
-    if (uploadClearBtn) uploadClearBtn.disabled = true;
-
-    let successCount_val = 0;
-    let duplicateCount_val = 0;
-    let errorCount_val = 0;
-    let errors = [];
-
-    // Process each file
-      for (let i = 0; i < window.uploadQueue.length; i++) {
-        const item = window.uploadQueue[i];
-
-        
-        if (item.status === 'success' || item.status === 'duplicate') {
-
-          successCount_val++;
-          continue;
-        }
-
-        item.status = 'uploading';
-        progressText.textContent = `Processing ${i + 1} of ${window.uploadQueue.length}...`;
-        
-        const formData = new FormData();
-        formData.append('action', 'heirgapr_upload_file');
-        formData.append('security', window.heirgapr_admin_nonce || '');
-        formData.append('file', item.file);
-
-        try {
-          const response = await fetch(ajaxurl, {
-            method: 'POST',
-            body: formData
-          });
-
-          const data = await response.json();
-
-          
-          if (data.success) {
-            // Check if it's a duplicate
-            if (data.data?.isDuplicate) {
-              item.status = 'duplicate';
-              duplicateCount_val++;
-              errors.push(`⚠️ ${item.name}: Duplicate (already in gallery)`);
-            } else {
-              item.status = 'success';
-              successCount_val++;
-            }
-          } else {
-            item.status = 'error';
-            item.error = data.data?.message || 'Upload failed';
-            errorCount_val++;
-
-            errors.push(`❌ ${item.name}: ${item.error}`);
-          }
-        } catch (error) {
-          item.status = 'error';
-          item.error = error.message;
-          errorCount_val++;
-          errorCount_val++;
-          errors.push(`❌ ${item.name}: Network error`);
-        }
-
-        // Update counts
-        successCount.textContent = successCount_val;
-        duplicateCount.textContent = duplicateCount_val;
-        errorCount.textContent = errorCount_val;
-
-        // Update progress bar
-        const progress = Math.round(((i + 1) / window.uploadQueue.length) * 100);
-        progressFill.textContent = progress + '%';
-        progressFill.style.width = progress + '%';
-        
-        // Update queue display
-        renderUploadQueueGlobal();
-      }
-
-      uploadStartBtn.disabled = false;
-      uploadClearBtn.disabled = false;
-      progressText.textContent = '✓ Processing complete!';
-
-      // Debug logging
-
-
-      // Build comprehensive toast message
-      let toastMessage = `✓ Imported: ${successCount_val}`;
-      if (duplicateCount_val > 0) toastMessage += ` • ⚠️ Duplicates: ${duplicateCount_val}`;
-      if (errorCount_val > 0) toastMessage += ` • ❌ Errors: ${errorCount_val}`;
-      
-      const toastType = errorCount_val > 0 ? 'warning' : 'success';
-      showToast(toastMessage, toastType);
-
-      // Check if there are HEIC-related errors - show modal dialog if so
-      const heicErrors = errors.filter(e => e.includes('HEIC') || e.includes('HEIF'));
-      if (heicErrors.length > 0) {
-
-        
-        // Create modal dialog using heirgapr-ui custom styling
-        const uniqueId = Date.now();
-        const modalId = 'heirgapr-heic-error-modal-' + uniqueId;
-        const modalHtml = `
-          <div class="heirloom-ui" id="${modalId}-wrapper" style="position:fixed;top:0;left:0;width:100%;height:100%;z-index:9999;">
-            <div id="${modalId}" class="modal show">
-              <div class="modal-dialog" style="max-width:600px;">
-                <div class="modal-content">
-                  <div class="modal-header">
-                    <h5 style="margin:0;font-size:1.25rem;">⚠️ HEIC Files Not Supported</h5>
-                    <button type="button" class="btn-close" id="close-heic-btn-${uniqueId}"></button>
-                  </div>
-                  <div class="modal-body">
-                    <p style="font-size:14px;color:#4b5563;margin:0 0 12px 0;">
-                      You uploaded <strong>${heicErrors.length} file(s) in HEIC format</strong>, which need to be converted to JPG, PNG, or GIF first.
-                    </p>
-                    <p style="font-size:13px;color:#666;margin:0;">
-                      Scroll down to the <strong>"HEIC Conversion Options"</strong> section for step-by-step instructions for your device.
-                    </p>
-                  </div>
-                  <div class="modal-footer">
-                    <button type="button" class="btn btn-primary" id="learn-more-btn-${uniqueId}">Learn More</button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        `;
-        
-        // Add modal to page
-        const modalElement = document.createElement('div');
-        modalElement.innerHTML = modalHtml;
-        document.body.appendChild(modalElement);
-        
-        // Button and close handlers
-        const learnMoreBtn = document.getElementById('learn-more-btn-' + uniqueId);
-        const closeX = document.getElementById('close-heic-btn-' + uniqueId);
-        const wrapper = document.getElementById(modalId + '-wrapper');
-        
-        const closeModal = () => {
-          wrapper.remove();
-        };
-        
-        if (learnMoreBtn) {
-          learnMoreBtn.addEventListener('click', () => {
-            wrapper.remove();
-            // Scroll to the HEIC Conversion Options section
-            const section = document.getElementById('heic-conversion-options');
-            if (section) {
-              setTimeout(() => {
-                section.scrollIntoView({ behavior: 'smooth', block: 'start' });
-              }, 100);
-            }
-          });
-        }
-        
-        if (closeX) {
-          closeX.addEventListener('click', closeModal);
-        }
-        
-        // Allow clicking outside the modal to close
-        const modal = document.getElementById(modalId);
-        if (modal) {
-          modal.addEventListener('click', (e) => {
-            if (e.target === modal) {
-              closeModal();
-            }
-          });
-        }
-      } else {
-        // Show normal error details if no HEIC errors
-        if (errors.length > 0) {
-          processingLogDiv.style.display = 'block';
-          if (errorCount_val > 0 && importLog) {
-            importLog.style.display = 'block';
-            if (toggleDetailsBtn) {
-              toggleDetailsBtn.textContent = '📋 Hide Details';
-            }
-          }
-          importLog.innerHTML = errors.map(err => {
-            return '<div style="padding:8px;font-size:12px;border-bottom:1px solid #e0e0e0;word-break:break-word;">' + err + '</div>';
-          }).join('');
-        }
-      }
-
-      // Hide progress after 3 seconds and reload gallery if on frontend
-      // BUT: Keep visible if there are errors so user can read the details
-      setTimeout(() => {
-        // Only hide if no errors - let user see error details
-        if (errorCount_val === 0) {
-          processingProgressDiv.style.display = 'none';
-        }
-        window.uploadQueue = [];
-        
-        // If we're on the gallery page (not dashboard), reload the gallery
-        if (typeof load === 'function' && successCount_val > 0) {
-          load(true);
-        }
-      }, 3000);
-  };
-
   // Clear queue button
   if (uploadClearBtn) {
     uploadClearBtn.addEventListener('click', () => {
@@ -9801,6 +10285,9 @@ document.addEventListener('DOMContentLoaded', async function () {
       renderUploadQueueGlobal();
     });
   }
+
+  // Assign the real function to the global handler
+  // (This is now defined globally before DOMContentLoaded, so this line is not needed)
 
 // Toggle details button (outside DOMContentLoaded so always active)
 document.addEventListener('click', (e) => {
@@ -10609,6 +11096,32 @@ async function renderModalFromEndpoint(postId, isTrash = false) {
     activeId = String(postId);
     window.activeId = activeId;
 
+    // Show metadata loader
+    const metaLoader = document.getElementById('heirgapr-modal-meta-loader');
+    const metaForm = document.getElementById('heirgapr-modal-meta');
+    if (metaLoader) {
+      metaLoader.classList.add('heirgapr-loading');
+      
+      // Keep loader centered in viewport of meta form
+      if (metaForm) {
+        const handleScroll = () => {
+          const formRect = metaForm.getBoundingClientRect();
+          const centerX = formRect.left + (formRect.width / 2);
+          const centerY = formRect.top + (formRect.height / 2);
+          metaLoader.style.left = centerX + 'px';
+          metaLoader.style.top = centerY + 'px';
+        };
+        
+        // Initial position
+        handleScroll();
+        
+        metaForm.addEventListener('scroll', handleScroll);
+        // Store listener for cleanup later
+        metaLoader._scrollListener = handleScroll;
+        metaLoader._metaForm = metaForm;
+      }
+    }
+
     
     // Fetch complete modal data from unified endpoint
     const response = await ajax('heirgapr_get_modal_data', {
@@ -10617,6 +11130,17 @@ async function renderModalFromEndpoint(postId, isTrash = false) {
     });
 
     if (!response.success) {
+      // Hide loader before showing error and clean up listener
+      if (metaLoader) {
+        metaLoader.classList.remove('heirgapr-loading');
+        
+        // Clean up scroll listener
+        if (metaLoader._scrollListener && metaLoader._metaForm) {
+          metaLoader._metaForm.removeEventListener('scroll', metaLoader._scrollListener);
+          delete metaLoader._scrollListener;
+          delete metaLoader._metaForm;
+        }
+      }
       // Prevent cascading error modals - only show if one isn't already open
       if (!errorModalOpen) {
         errorModalOpen = true;
@@ -10627,6 +11151,8 @@ async function renderModalFromEndpoint(postId, isTrash = false) {
 
     const modalData = response.data;
     const { fields, context, values } = modalData;
+    
+
     
     // Remove any broken/unformatted custom fields from core's response
     // (These have field_id and come from core's inject_custom_fields_into_image)
@@ -10814,6 +11340,18 @@ async function renderModalFromEndpoint(postId, isTrash = false) {
     
     // Attach form listeners for save, delete, and other form actions
     attachFormChangeListeners();
+
+    // Hide metadata loader now that rendering is complete
+    if (metaLoader) {
+      metaLoader.classList.remove('heirgapr-loading');
+      
+      // Clean up scroll listener
+      if (metaLoader._scrollListener && metaLoader._metaForm) {
+        metaLoader._metaForm.removeEventListener('scroll', metaLoader._scrollListener);
+        delete metaLoader._scrollListener;
+        delete metaLoader._metaForm;
+      }
+    }
     
   } catch (err) {
 
@@ -11430,6 +11968,191 @@ function initializeUploadHandlers() {
   });
 }
 
+// Initialize upload destination selector
+function initializeUploadDestination() {
+  const destinationCollectionSelect = document.getElementById('heirgapr-destination-collection');
+  const destinationAlbumSelect = document.getElementById('heirgapr-destination-album');
+  
+  if (!destinationCollectionSelect || !destinationAlbumSelect) {
+    return;
+  }
+
+  (async () => {
+    try {
+
+      // Load default destination
+      const defaultsRes = await ajax('heirgapr_get_upload_destination_defaults', {});
+      
+      if (!defaultsRes.success) {
+        destinationCollectionSelect.innerHTML = '<option value="">Error loading defaults</option>';
+        destinationAlbumSelect.innerHTML = '<option value="">Error</option>';
+        return;
+      }
+
+      const defaults = defaultsRes.data;
+      const isRestricted = defaults.is_restricted;
+
+      // Populate blurb based on restriction status
+      const blurbElement = document.getElementById('heirgapr-destination-blurb');
+      if (blurbElement) {
+        if (isRestricted) {
+          blurbElement.textContent = 'Select a collection and album to organize your photos.';
+        } else {
+          blurbElement.textContent = 'Select a collection and album to organize your photos, or leave the collection empty to add them to Unorganized Photos.';
+        }
+      }
+
+      // Load collections
+      const collectionsRes = await ajax('heirgapr_get_upload_collections', {});
+      
+      if (!collectionsRes.success) {
+        destinationCollectionSelect.innerHTML = '<option value="">Error loading collections</option>';
+        return;
+      }
+
+      const collections = collectionsRes.data.collections || [];
+
+      // Populate collection dropdown
+      destinationCollectionSelect.innerHTML = '';
+      
+      if (!isRestricted) {
+        // Unrestricted users: show option for unorganized pile
+        const unorgOption = document.createElement('option');
+        unorgOption.value = '';
+        unorgOption.textContent = 'Unorganized Photos';
+        destinationCollectionSelect.appendChild(unorgOption);
+      }
+
+      collections.forEach(col => {
+        const option = document.createElement('option');
+        option.value = col.id;
+        option.textContent = col.name;
+        destinationCollectionSelect.appendChild(option);
+      });
+
+
+      // Set default collection
+      if (defaults.collection_id) {
+        destinationCollectionSelect.value = defaults.collection_id;
+        // Load albums for default collection
+        await loadUploadAlbumsForCollection(defaults.collection_id, defaults.album_id);
+      } else if (isRestricted && collections.length > 0) {
+        // Restricted user with no default? Shouldn't happen, but set first collection
+        destinationCollectionSelect.value = collections[0].id;
+        await loadUploadAlbumsForCollection(collections[0].id, defaults.album_id);
+      } else {
+        // Unrestricted user - leave unorganized selected, show No Album option
+        destinationAlbumSelect.innerHTML = '';
+        const noAlbumOption = document.createElement('option');
+        noAlbumOption.value = '';
+        noAlbumOption.textContent = '↑ No Album';
+        noAlbumOption.title = 'Upload to Unorganized Photos';
+        destinationAlbumSelect.appendChild(noAlbumOption);
+      }
+
+      // Handle collection change
+      destinationCollectionSelect.addEventListener('change', async (e) => {
+        const collectionId = e.target.value;
+        if (collectionId) {
+          await loadUploadAlbumsForCollection(collectionId);
+        } else {
+          // Unorganized pile selected
+          destinationAlbumSelect.innerHTML = '';
+          const noAlbumOption = document.createElement('option');
+          noAlbumOption.value = '';
+          noAlbumOption.textContent = '↑ No Album';
+          noAlbumOption.title = 'Upload to Unorganized Photos';
+          destinationAlbumSelect.appendChild(noAlbumOption);
+        }
+      });
+
+    } catch (err) {
+      destinationCollectionSelect.innerHTML = '<option value="">Error: ' + err.message + '</option>';
+    }
+  })();
+}
+
+// Setup event listeners once (called only once at module init)
+function setupUploadDestinationListeners() {
+  // Only attach listeners once to avoid accumulation
+  document.addEventListener('heirloom:collectionAdded', () => {
+    initializeUploadDestination();
+  });
+  document.addEventListener('heirloom:collectionUpdated', () => {
+    initializeUploadDestination();
+  });
+  document.addEventListener('heirloom:collectionDeleted', () => {
+    initializeUploadDestination();
+  });
+  document.addEventListener('heirloom:albumAdded', () => {
+    initializeUploadDestination();
+  });
+  document.addEventListener('heirloom:albumUpdated', () => {
+    initializeUploadDestination();
+  });
+  document.addEventListener('heirloom:albumDeleted', () => {
+    initializeUploadDestination();
+  });
+}
+
+// Load albums for a collection
+async function loadUploadAlbumsForCollection(collectionId, defaultAlbumId = null) {
+  const destinationAlbumSelect = document.getElementById('heirgapr-destination-album');
+  if (!destinationAlbumSelect) return;
+
+  try {
+    const albumsRes = await ajax('heirgapr_get_upload_albums', { collection_id: collectionId });
+    
+    if (!albumsRes.success) {
+      destinationAlbumSelect.innerHTML = '<option value="">Error loading albums</option>';
+      return;
+    }
+
+    const albums = albumsRes.data.albums || [];
+    
+    destinationAlbumSelect.innerHTML = '';
+
+    // Sort albums: collection uploads album first, then regular albums
+    const uploadsAlbum = albums.find(a => a.is_collection_uploads);
+    const regularAlbums = albums.filter(a => !a.is_collection_uploads);
+    const sortedAlbums = uploadsAlbum ? [uploadsAlbum, ...regularAlbums] : albums;
+
+    sortedAlbums.forEach(album => {
+      const option = document.createElement('option');
+      option.value = album.id;
+      // Add arrow indicator for collection uploads albums
+      // Show "Unorganized Photos" for unorganized albums, hide the collection ID
+      let displayName;
+      if (album.is_collection_uploads) {
+        displayName = '↑ No Album';
+      } else if (album.is_unorganized) {
+        displayName = 'Unorganized Photos';
+      } else {
+        displayName = album.name;
+      }
+      option.textContent = displayName;
+      if (album.is_collection_uploads) {
+        option.title = 'Upload to collection without assigning to an album';
+      }
+      destinationAlbumSelect.appendChild(option);
+    });
+
+
+    // Set default album if provided
+    if (defaultAlbumId) {
+      destinationAlbumSelect.value = defaultAlbumId;
+    } else if (uploadsAlbum) {
+      // Default to uploads album (No Album option)
+      destinationAlbumSelect.value = uploadsAlbum.id;
+    } else if (sortedAlbums.length > 0) {
+      // Fallback to first album if no uploads album
+      destinationAlbumSelect.value = sortedAlbums[0].id;
+    }
+  } catch (err) {
+    destinationAlbumSelect.innerHTML = '<option value="">Error: ' + err.message + '</option>';
+  }
+}
+
 // Global upload queue
 window.uploadQueue = window.uploadQueue || [];
 
@@ -11444,11 +12167,27 @@ function handleUploadFiles(files) {
 
 // Initialize immediately
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initializeUploadHandlers);
+  document.addEventListener('DOMContentLoaded', () => {
+    initializeUploadHandlers();
+    setupUploadDestinationListeners();  // Set up listeners once
+    initializeUploadDestination();      // Then load the UI
+  });
 } else {
   // DOMContentLoaded already fired
   initializeUploadHandlers();
+  setupUploadDestinationListeners();  // Set up listeners once
+  initializeUploadDestination();      // Then load the UI
 }
+
+// Expose getUploadDestination globally
+window.getUploadDestination = function() {
+  const collectionId = document.getElementById('heirgapr-destination-collection')?.value || '';
+  const albumId = document.getElementById('heirgapr-destination-album')?.value || '';
+  return {
+    collection_id: collectionId,
+    album_id: albumId
+  };
+};
 
 // ===== TOGGLE DETAILS BUTTON (GLOBAL SCOPE - OUTSIDE DOMContentLoaded) =====
 
@@ -11727,13 +12466,15 @@ document.addEventListener('click', (e) => {
     return;
   }
   
-  const isHidden = importLog.style.display === 'none' || !importLog.style.display;
+  const isHidden = importLog.classList.contains('heirgapr-hidden');
   
   if (isHidden) {
-    importLog.style.display = 'block';
+    importLog.classList.remove('heirgapr-hidden');
+    importLog.classList.add('heirgapr-is-visible');
     btn.textContent = 'Hide Details';
   } else {
-    importLog.style.display = 'none';
+    importLog.classList.add('heirgapr-hidden');
+    importLog.classList.remove('heirgapr-is-visible');
     btn.textContent = 'Show Details';
   }
 });

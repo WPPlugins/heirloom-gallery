@@ -233,15 +233,23 @@ class HEIRGAPR_AJAX {
     // Extract share hash FIRST to determine access type
     $share_hash = isset($_POST['hash']) ? sanitize_text_field(wp_unslash($_POST['hash'])) : null;
 
-    // SECURITY: Two access paths - require nonce verification or valid share hash
-    if (empty($share_hash)) {
+    // SECURITY: Three access paths
+    if (!empty($share_hash)) {
+      // Public share access (with valid hash) - no nonce needed, validated below
+    } elseif (is_user_logged_in()) {
       // Logged-in user access - requires nonce + permissions
       check_ajax_referer('heirgapr_admin_nonce', 'security');
       if (!current_user_can('read')) {
         wp_send_json_error(['message' => __('Insufficient permissions', 'heirloom-gallery')], 403);
       }
+    } else {
+      // Public gallery access (not logged in, no share hash)
+      // Check if gallery is public
+      $visibility = get_option('HEIRGAPR_Gallery_visibility', 'private');
+      if ($visibility !== 'public') {
+        wp_send_json_error(['message' => __('Gallery is not public', 'heirloom-gallery')], 403);
+      }
     }
-    // Public share access (with valid hash) continues below without nonce
 
     // Check capability/access via internal auth
     $verify = HEIRGAPR_Auth::verify_ajax_request('heirgapr_get_gallery');
@@ -254,9 +262,9 @@ class HEIRGAPR_AJAX {
 
     $year = isset($_POST['year']) ? sanitize_text_field(wp_unslash($_POST['year'])) : 'all';
     $album = isset($_POST['album']) ? sanitize_text_field(wp_unslash($_POST['album'])) : 'all';
+    $collection = isset($_POST['collection']) ? sanitize_text_field(wp_unslash($_POST['collection'])) : 'all';
+    $caption = isset($_POST['caption']) ? sanitize_text_field(wp_unslash($_POST['caption'])) : '';
     $share_data = null;
-    
-    // Debug: log if hash is received
     if (!empty($share_hash)) {
       heirloom_debug_log('[AJAX] ajax_get_gallery received hash: ' . substr($share_hash, 0, 8) . '...');
     }
@@ -328,7 +336,7 @@ class HEIRGAPR_AJAX {
     // Handle trash/soft-deleted filter
     $is_soft_deleted = isset($_POST['isSoftDeleted']) ? rest_sanitize_boolean(wp_unslash($_POST['isSoftDeleted'])) : false;
 
-    heirloom_debug_log('[AJAX] Gallery request - Sort: ' . $sort . ', isSoftDeleted: ' . ($is_soft_deleted ? 'TRUE' : 'FALSE') . ', Year: ' . $year . ', Album: ' . $album . ', Person: ' . $person . ', Loc: ' . $loc);
+    heirloom_debug_log('[AJAX] Gallery request - Sort: ' . $sort . ', isSoftDeleted: ' . ($is_soft_deleted ? 'TRUE' : 'FALSE') . ', Year: ' . $year . ', Collection: ' . $collection . ', Album: ' . $album . ', Person: ' . $person . ', Loc: ' . $loc . ', Caption: ' . $caption);
 
     $meta_query = ['relation' => 'AND'];
 
@@ -357,6 +365,7 @@ class HEIRGAPR_AJAX {
     $sql .= " LEFT JOIN {$wpdb->prefix}postmeta pm_del ON (p.ID = pm_del.post_id AND pm_del.meta_key = %s)";
     $sql .= " LEFT JOIN {$wpdb->prefix}postmeta pm_year ON (p.ID = pm_year.post_id AND pm_year.meta_key = %s)";
     $sql .= " LEFT JOIN {$wpdb->prefix}postmeta pm_loc ON (p.ID = pm_loc.post_id AND pm_loc.meta_key = %s)";
+    $sql .= " LEFT JOIN {$wpdb->prefix}postmeta pm_cap ON (p.ID = pm_cap.post_id AND pm_cap.meta_key = %s)";
     $sql .= " LEFT JOIN {$wpdb->prefix}postmeta pm_date_truth ON (p.ID = pm_date_truth.post_id AND pm_date_truth.meta_key = %s)";
     
     // Add analytics join for view count sorting (only if engagement add-on is active)
@@ -371,10 +380,25 @@ class HEIRGAPR_AJAX {
     // Add album/person joins BEFORE WHERE clause
     $needs_album_join = false;
     $needs_person_join = false;
+    $needs_collection_join = false;
+    
+    // Check if user is restricted and get their allowed collections
+    $user_id = get_current_user_id();
+    $is_user_restricted = is_user_logged_in() && HEIRGAPR_Auth::is_user_restricted($user_id);
+    $user_allowed_collections = [];
+    if ($is_user_restricted) {
+      $user_allowed_collections = HEIRGAPR_Auth::get_user_restrictions($user_id);
+    }
+    
+    // If user is restricted and collection is 'all', convert to filter by their allowed collections
+    $collection_filter = $collection;
+    if ($is_user_restricted && $collection === 'all' && !empty($user_allowed_collections)) {
+      $needs_collection_join = true;
+    }
     
     // NOTE: Albums are now CPTs with junction table wp_heirloom_album_images
     // (changed from taxonomy-based system)
-    if ($album !== 'all' || (!empty($share_data) && $share_data->type === 'album')) {
+    if ($album !== 'all' || (!empty($share_data) && $share_data->type === 'album') || $collection_filter !== 'all' || $needs_collection_join) {
       $needs_album_join = true;
       $sql .= " INNER JOIN {$wpdb->prefix}heirloom_album_images hai ON p.ID = hai.image_id";
     }
@@ -386,6 +410,12 @@ class HEIRGAPR_AJAX {
       $sql .= " INNER JOIN {$wpdb->prefix}heirloom_person_images hpi ON p.ID = hpi.image_id";
     }
     
+    // Add collection join if filtering by collection or if restricted user viewing "all"
+    if ($needs_collection_join || $collection_filter !== 'all') {
+      // Join through collection_albums table to filter by collection
+      $sql .= " INNER JOIN {$wpdb->prefix}heirloom_collection_albums hca ON hai.album_id = hca.album_id";
+    }
+    
     $sql .= " WHERE p.post_type = %s AND p.post_status = %s";
     
     // Prepare parameters in order (JOINs params first, then WHERE params)
@@ -393,6 +423,7 @@ class HEIRGAPR_AJAX {
       HEIRGAPR_Core::META_DEL,
       HEIRGAPR_Core::META_YEAR,
       HEIRGAPR_Core::META_LOC,
+      HEIRGAPR_Core::META_CAP,
       'heirgapr_date_truth',
       'heirloom_image',
       'publish'
@@ -425,6 +456,12 @@ class HEIRGAPR_AJAX {
       $params[] = '%' . $wpdb->esc_like($loc) . '%';
     }
     
+    // Add caption filter
+    if ($caption !== '') {
+      $sql .= " AND pm_cap.meta_value LIKE %s";
+      $params[] = '%' . $wpdb->esc_like($caption) . '%';
+    }
+    
     // Add album filter
     // NOTE: Albums now use junction table wp_heirloom_album_images (changed from taxonomy)
     if ($needs_album_join) {
@@ -447,6 +484,19 @@ class HEIRGAPR_AJAX {
         $person_id = (int)$share_data->target_id;
         $sql .= " AND hpi.person_id = %d";
         $params[] = $person_id;
+      }
+    }
+    
+    // Add collection filter
+    if ($needs_collection_join || $collection_filter !== 'all') {
+      if ($collection_filter !== 'all') {
+        // Explicit collection filter from user selection
+        $sql .= " AND hca.collection_id = %d";
+        $params[] = (int)$collection_filter;
+      } elseif ($is_user_restricted && !empty($user_allowed_collections)) {
+        // Restricted user viewing "All Collections" - only show their allowed collections
+        $collection_ids = implode(',', array_map('intval', $user_allowed_collections));
+        $sql .= " AND hca.collection_id IN (" . $collection_ids . ")";
       }
     }
     
@@ -496,6 +546,11 @@ class HEIRGAPR_AJAX {
     // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- $count_sql is prepared via $wpdb->prepare() call below
     // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $count_sql is built with placeholders, prepared below
     $total_count = (int)$wpdb->get_var($wpdb->prepare($count_sql, $params));
+    
+    // Debug collection filtering
+    if ($needs_collection_join) {
+      error_log('[HEIRLOOM COLLECTION DEBUG] Collection filter active - collection_id: ' . $collection . ', needs_collection_join: true');
+    }
     
     heirloom_debug_log('[AJAX] Count query - Total: ' . $total_count . ', is_soft_deleted param: ' . ($is_soft_deleted ? 'true' : 'false'));
     
@@ -565,6 +620,10 @@ class HEIRGAPR_AJAX {
         $full_url .= '&share_hash=' . urlencode($share_data->share_hash);
       }
       
+      // Get person names, filtered for restricted users to hide tags outside their collections
+      $user_id = get_current_user_id();
+      $people_names = self::_get_person_names_for_image_filtered($id, $user_id);
+      
       $item = [
         'id' => $id,
         'thumb' => $thumb_url,
@@ -575,7 +634,7 @@ class HEIRGAPR_AJAX {
         'caption' => (string)get_post_meta($id, HEIRGAPR_Core::META_CAP, true),
         'certainty' => (string)get_post_meta($id, HEIRGAPR_Core::META_CERT, true),
         'albums' => HEIRGAPR_Database::get_album_names_for_image_cpt($id),
-        'people' => HEIRGAPR_Database::get_person_names_for_image_cpt($id),
+        'people' => $people_names,
         'camera' => json_decode(get_post_meta($id, HEIRGAPR_Core::META_CAMERA, true), true) ?: [],
         'exif_date' => (string)get_post_meta($id, HEIRGAPR_Core::META_EXIF_DATE, true),
         'user_date' => $user_date,
@@ -636,6 +695,12 @@ class HEIRGAPR_AJAX {
 
     $id = isset($_POST['id']) ? absint(wp_unslash($_POST['id'])) : 0;
     if ($id < 1) wp_send_json_error(['message'=>'Bad ID'], 400);
+
+    // Check that restricted user can access this image
+    $user_id = get_current_user_id();
+    if (!HEIRGAPR_Auth::user_can_access_image($user_id, $id)) {
+      wp_send_json_error(['message' => __('You do not have access to this image', 'heirloom-gallery')], 403);
+    }
 
     // Parse all incoming data first to determine if this is a taxonomy-only update
     $caption = isset($_POST['caption']) ? sanitize_textarea_field(wp_unslash($_POST['caption'])) : '';
@@ -847,11 +912,80 @@ class HEIRGAPR_AJAX {
         $id
       ));
       
-      // Clear old album tags and insert new ones via junction table
-      $wpdb->delete($wpdb->prefix . 'heirloom_album_images', ['image_id' => $id]);
-      foreach ($album_ids as $album_id) {
-        HEIRGAPR_Database::tag_image_to_album_cpt($id, $album_id);
+      // Identify and preserve collection uploads albums
+      $existing_unorganized_albums = [];
+      foreach ($old_albums as $album_id) {
+        if (HEIRGAPR_Database::is_unorganized_album($album_id)) {
+          $existing_unorganized_albums[] = (int)$album_id;
+        }
       }
+      
+      // Hidden preserve model: For restricted users, only modify albums within their scope
+      $current_user_id = get_current_user_id();
+      $is_user_restricted = HEIRGAPR_Auth::is_user_restricted($current_user_id);
+      
+      if ($is_user_restricted) {
+        // Restricted user: only delete/modify albums in their allowed collections
+        $user_collections = HEIRGAPR_Auth::get_user_restrictions($current_user_id);
+        
+        if (!empty($user_collections)) {
+          // Get all existing album IDs for this image
+          $existing_album_ids = self::_get_album_ids_for_image($id);
+          
+          // Get album IDs in their allowed collections
+          $allowed_album_ids = self::_get_album_ids_in_collections($user_collections);
+          
+          // Find which existing albums are deletable (within their scope)
+          $deletable_album_ids = array_intersect($existing_album_ids, $allowed_album_ids);
+          
+          // Delete only tags within their scope
+          if (!empty($deletable_album_ids)) {
+            $junction_table = $wpdb->prefix . 'heirloom_album_images';
+            foreach ($deletable_album_ids as $album_id) {
+              $wpdb->delete(
+                $junction_table,
+                ['image_id' => $id, 'album_id' => $album_id],
+                ['%d', '%d']
+              );
+            }
+          }
+          
+          // Filter new albums to only those in their allowed collections
+          $album_ids_to_insert = array_intersect($album_ids, $allowed_album_ids);
+          
+          // Insert new selections (only those in their scope)
+          foreach ($album_ids_to_insert as $album_id) {
+            HEIRGAPR_Database::tag_image_to_album_cpt($id, $album_id);
+          }
+        }
+        // If no allowed collections, do nothing (shouldn't happen but be safe)
+      } else {
+        // Unrestricted user: delete all and insert all (normal behavior)
+        $wpdb->delete($wpdb->prefix . 'heirloom_album_images', ['image_id' => $id]);
+        foreach ($album_ids as $album_id) {
+          HEIRGAPR_Database::tag_image_to_album_cpt($id, $album_id);
+        }
+      }
+      
+      // If image has no regular albums, place it in default collection's unorganized album (restricted users only)
+      if (empty($album_ids)) {
+        $current_user_id = get_current_user_id();
+        
+        if (HEIRGAPR_Auth::is_user_restricted($current_user_id)) {
+          $user_restrictions = HEIRGAPR_Auth::get_user_restrictions($current_user_id);
+          
+          if (!empty($user_restrictions)) {
+            $default_collection_id = min($user_restrictions);
+            $unorganized_album = HEIRGAPR_Database::get_unorganized_album($default_collection_id);
+            
+            if ($unorganized_album) {
+              HEIRGAPR_Database::tag_image_to_album_cpt($id, $unorganized_album->ID);
+            }
+          }
+        }
+        // Unrestricted user: image stays in main pile (no albums, no collection)
+      }
+      // If image has regular albums: they are ONLY in those albums, not in unorganized
       
       // ALBUM COVER SAFETY: After updating associations, check if this image was the cover
       // for any albums it was removed from
@@ -900,6 +1034,7 @@ class HEIRGAPR_AJAX {
       }
       
       $person_ids = [];
+      $newly_created_person_ids = []; // Track new people for collection assignment
       
       global $wpdb;
       foreach ($people_names as $name) {
@@ -925,14 +1060,79 @@ class HEIRGAPR_AJAX {
           
           if (!is_wp_error($person_id)) {
             $person_ids[] = (int)$person_id;
+            $newly_created_person_ids[] = (int)$person_id;
           }
         }
       }
       
-      // Clear old people tags and insert new ones via junction table
-      $wpdb->delete($wpdb->prefix . 'heirloom_person_images', ['image_id' => $id]);
-      foreach ($person_ids as $person_id) {
-        HEIRGAPR_Database::tag_image_to_person_cpt($id, $person_id);
+      // For newly created people, add them to restricted user's collections
+      if (!empty($newly_created_person_ids)) {
+        $current_user_id = get_current_user_id();
+        
+        if (HEIRGAPR_Auth::is_user_restricted($current_user_id)) {
+          $user_collections = HEIRGAPR_Auth::get_user_restrictions($current_user_id);
+          
+          if (!empty($user_collections)) {
+            $collection_people_table = $wpdb->prefix . 'heirloom_collection_people';
+            
+            foreach ($newly_created_person_ids as $person_id) {
+              foreach ($user_collections as $collection_id) {
+                $wpdb->insert(
+                  $collection_people_table,
+                  ['collection_id' => $collection_id, 'person_id' => $person_id],
+                  ['%d', '%d']
+                );
+              }
+            }
+          }
+        }
+      }
+      
+      // Hidden preserve model: For restricted users, only modify tags within their scope
+      $current_user_id = get_current_user_id();
+      $is_user_restricted = HEIRGAPR_Auth::is_user_restricted($current_user_id);
+      
+      if ($is_user_restricted) {
+        // Restricted user: only delete/modify tags in their allowed collections
+        $user_collections = HEIRGAPR_Auth::get_user_restrictions($current_user_id);
+        
+        if (!empty($user_collections)) {
+          // Get all existing person IDs for this image
+          $existing_person_ids = self::_get_person_ids_for_image($id);
+          
+          // Get person IDs in their allowed collections
+          $allowed_person_ids = self::_get_person_ids_in_collections($user_collections);
+          
+          // Find which existing people are deletable (within their scope)
+          $deletable_person_ids = array_intersect($existing_person_ids, $allowed_person_ids);
+          
+          // Delete only tags within their scope
+          if (!empty($deletable_person_ids)) {
+            $junction_table = $wpdb->prefix . 'heirloom_person_images';
+            foreach ($deletable_person_ids as $person_id) {
+              $wpdb->delete(
+                $junction_table,
+                ['image_id' => $id, 'person_id' => $person_id],
+                ['%d', '%d']
+              );
+            }
+          }
+          
+          // Filter new people to only those in their allowed collections
+          $person_ids_to_insert = array_intersect($person_ids, $allowed_person_ids);
+          
+          // Insert new selections (only those in their scope)
+          foreach ($person_ids_to_insert as $person_id) {
+            HEIRGAPR_Database::tag_image_to_person_cpt($id, $person_id);
+          }
+        }
+        // If no allowed collections, do nothing (shouldn't happen but be safe)
+      } else {
+        // Unrestricted user: delete all and insert all (normal behavior)
+        $wpdb->delete($wpdb->prefix . 'heirloom_person_images', ['image_id' => $id]);
+        foreach ($person_ids as $person_id) {
+          HEIRGAPR_Database::tag_image_to_person_cpt($id, $person_id);
+        }
       }
     }
 
@@ -1050,6 +1250,12 @@ class HEIRGAPR_AJAX {
       wp_send_json_error(['message' => __('Invalid image ID', 'heirloom-gallery')], 400);
     }
     
+    // Check that restricted user can access this image
+    $user_id = get_current_user_id();
+    if (!HEIRGAPR_Auth::user_can_access_image($user_id, $id)) {
+      wp_send_json_error(['message' => __('You do not have access to this image', 'heirloom-gallery')], 403);
+    }
+    
     // Validate image (not deleted, exists, staleness check)
     $validation = HEIRGAPR_Utils::validate_image_for_operation($id, $expected_modified);
     if (!$validation['success']) {
@@ -1125,6 +1331,12 @@ class HEIRGAPR_AJAX {
 
     $id = isset($_POST['id']) ? absint(wp_unslash($_POST['id'])) : 0;
     if ($id < 1) wp_send_json_error(['message'=>'Bad ID'], 400);
+    
+    // Check that restricted user can access this image
+    $user_id = get_current_user_id();
+    if (!HEIRGAPR_Auth::user_can_access_image($user_id, $id)) {
+      wp_send_json_error(['message' => __('You do not have access to this image', 'heirloom-gallery')], 403);
+    }
     
     // Clear any album covers that reference this image before soft deleting
     global $wpdb;
@@ -1251,7 +1463,15 @@ class HEIRGAPR_AJAX {
     
     // ===== REMOVE (Soft Delete or Hard Delete) - IDEMPOTENT, no staleness check =====
     if ($action_type === 'remove') {
+      $user_id = get_current_user_id();
       foreach ($image_ids as $id) {
+        // Check that user can access this image
+        if (!HEIRGAPR_Auth::user_can_access_image($user_id, $id)) {
+          $errors[] = ['id' => $id, 'error' => __('You do not have access to this image', 'heirloom-gallery'), 'type' => 'access_denied'];
+          $failed++;
+          continue;
+        }
+        
         if (get_post($id)) {
           if ($is_trash_mode) {
             // In trash view: permanently delete (hard delete) with file cleanup
@@ -1346,7 +1566,15 @@ class HEIRGAPR_AJAX {
     }
     // ===== RESTORE (Remove Soft Delete) - IDEMPOTENT, no staleness check =====
     elseif ($action_type === 'restore') {
+      $user_id = get_current_user_id();
       foreach ($image_ids as $id) {
+        // Check that user can access this image
+        if (!HEIRGAPR_Auth::user_can_access_image($user_id, $id)) {
+          $errors[] = ['id' => $id, 'error' => __('You do not have access to this image', 'heirloom-gallery'), 'type' => 'access_denied'];
+          $failed++;
+          continue;
+        }
+        
         if (get_post($id)) {
           delete_post_meta($id, HEIRGAPR_Core::META_DEL);
           wp_update_post([
@@ -1400,7 +1628,15 @@ class HEIRGAPR_AJAX {
       }
       
       // Tag images to people via junction table (ADD mode: keep existing)
+      $user_id = get_current_user_id();
       foreach ($image_ids as $id) {
+        // Check that user can access this image
+        if (!HEIRGAPR_Auth::user_can_access_image($user_id, $id)) {
+          $errors[] = ['id' => $id, 'error' => __('You do not have access to this image', 'heirloom-gallery'), 'type' => 'access_denied'];
+          $failed++;
+          continue;
+        }
+        
         $expected_modified = isset($timestamps[$id]) ? $timestamps[$id] : null;
         $validation = HEIRGAPR_Utils::validate_image_for_operation($id, $expected_modified, true);
         
@@ -1475,7 +1711,15 @@ class HEIRGAPR_AJAX {
       }
       
       // Tag images to people via junction table
+      $user_id = get_current_user_id();
       foreach ($image_ids as $id) {
+        // Check that user can access this image
+        if (!HEIRGAPR_Auth::user_can_access_image($user_id, $id)) {
+          $errors[] = ['id' => $id, 'error' => __('You do not have access to this image', 'heirloom-gallery'), 'type' => 'access_denied'];
+          $failed++;
+          continue;
+        }
+        
         $expected_modified = isset($timestamps[$id]) ? $timestamps[$id] : null;
         $validation = HEIRGAPR_Utils::validate_image_for_operation($id, $expected_modified, true);
         
@@ -1505,12 +1749,10 @@ class HEIRGAPR_AJAX {
     elseif ($action_type === 'add-albums') {
       $albums_raw = sanitize_text_field(wp_unslash($_POST['albums'] ?? '[]'));
       $albums_json = stripslashes($albums_raw);
-      HEIRGAPR_Logger::log('[heirgapr Bulk Add Albums] Raw albums JSON: ' . $albums_json);
       
       $album_names = json_decode($albums_json, true);
       if (!is_array($album_names)) $album_names = [];
       $album_names = array_filter($album_names, function($a) { return trim($a) !== ''; });
-      HEIRGAPR_Logger::log('[heirgapr Bulk Add Albums] Processing ' . count($album_names) . ' albums for ' . count($image_ids) . ' images');
       
       // Find or create album CPT posts
       $album_ids = [];
@@ -1540,12 +1782,19 @@ class HEIRGAPR_AJAX {
       }
       
       // Tag images to albums via junction table (ADD mode: keep existing)
+      $user_id = get_current_user_id();
       foreach ($image_ids as $id) {
+        // Check that user can access this image
+        if (!HEIRGAPR_Auth::user_can_access_image($user_id, $id)) {
+          $errors[] = ['id' => $id, 'error' => __('You do not have access to this image', 'heirloom-gallery'), 'type' => 'access_denied'];
+          $failed++;
+          continue;
+        }
+        
         $expected_modified = isset($timestamps[$id]) ? $timestamps[$id] : null;
         $validation = HEIRGAPR_Utils::validate_image_for_operation($id, $expected_modified, true);
         
         if (!$validation['success']) {
-          HEIRGAPR_Logger::log('[heirgapr Bulk Add Albums] Validation failed for image ' . $id . ': ' . $validation['error']);
           $errors[] = ['id' => $id, 'error' => $validation['error'], 'type' => $validation['type']];
           $failed++;
           continue;
@@ -1557,15 +1806,34 @@ class HEIRGAPR_AJAX {
           $id
         ));
         $existing_album_ids = array_map('intval', (array)$existing_album_ids);
-        HEIRGAPR_Logger::log('[heirgapr Bulk Add Albums] Image ' . $id . ' has ' . count($existing_album_ids) . ' existing albums');
         
         // Add only new album tags (avoid duplicates)
         foreach ($album_ids as $album_id) {
           if (!in_array($album_id, $existing_album_ids)) {
-            HEIRGAPR_Logger::log('[heirgapr Bulk Add Albums] Adding album ' . $album_id . ' to image ' . $id);
             HEIRGAPR_Database::tag_image_to_album_cpt($id, $album_id);
-          } else {
-            HEIRGAPR_Logger::log('[heirgapr Bulk Add Albums] Album ' . $album_id . ' already tagged to image ' . $id . ', skipping');
+          }
+        }
+        
+        // If we just added regular albums to an image that was in unorganized, remove from unorganized
+        // (image should only be in regular albums OR unorganized, never both)
+        $newly_added_regular_albums = array_diff($album_ids, $existing_album_ids);
+        if (!empty($newly_added_regular_albums)) {
+          // Check if image is in any unorganized album and remove it
+          $current_unorganized = $wpdb->get_col($wpdb->prepare(
+            "SELECT ai.album_id FROM {$wpdb->prefix}heirloom_album_images ai
+             INNER JOIN {$wpdb->prefix}postmeta pm ON ai.album_id = pm.post_id
+             WHERE ai.image_id = %d AND pm.meta_key = %s AND pm.meta_value = '1'",
+            $id,
+            HEIRGAPR_Core::META_ALBUM_IS_UNORGANIZED
+          ));
+          
+          if (!empty($current_unorganized)) {
+            foreach ((array)$current_unorganized as $unorganized_id) {
+              $wpdb->delete($wpdb->prefix . 'heirloom_album_images', [
+                'image_id' => $id,
+                'album_id' => (int)$unorganized_id
+              ]);
+            }
           }
         }
         
@@ -1615,7 +1883,15 @@ class HEIRGAPR_AJAX {
       }
       
       // Tag images to albums via junction table
+      $user_id = get_current_user_id();
       foreach ($image_ids as $id) {
+        // Check that user can access this image
+        if (!HEIRGAPR_Auth::user_can_access_image($user_id, $id)) {
+          $errors[] = ['id' => $id, 'error' => __('You do not have access to this image', 'heirloom-gallery'), 'type' => 'access_denied'];
+          $failed++;
+          continue;
+        }
+        
         $expected_modified = isset($timestamps[$id]) ? $timestamps[$id] : null;
         $validation = HEIRGAPR_Utils::validate_image_for_operation($id, $expected_modified, true);
         
@@ -1648,6 +1924,28 @@ class HEIRGAPR_AJAX {
           }
         }
         
+        // If image has no albums, handle default placement for restricted users
+        if (empty($album_ids)) {
+          $current_user_id = get_current_user_id();
+          
+          if (HEIRGAPR_Auth::is_user_restricted($current_user_id)) {
+            // Restricted user: place in their default collection's unorganized album
+            // Default collection = MIN collection_id from their restrictions
+            $user_restrictions = HEIRGAPR_Auth::get_user_restrictions($current_user_id);
+            
+            if (!empty($user_restrictions)) {
+              $default_collection_id = min($user_restrictions);
+              $unorganized_album = HEIRGAPR_Database::get_unorganized_album($default_collection_id);
+              
+              if ($unorganized_album) {
+                HEIRGAPR_Database::tag_image_to_album_cpt($id, $unorganized_album->ID);
+              }
+            }
+          }
+          // Unrestricted user: image stays in main pile (no albums, no collection)
+        }
+
+        
         $update_result = wp_update_post(['ID' => $id, 'post_modified' => current_time('mysql'), 'post_modified_gmt' => current_time('mysql', true)]);
         
         $success++;
@@ -1656,7 +1954,15 @@ class HEIRGAPR_AJAX {
     // ===== SET-LOCATION - WITH STALENESS CHECK =====
     elseif ($action_type === 'set-location') {
       $location = sanitize_text_field(wp_unslash($_POST['location'] ?? ''));
+      $user_id = get_current_user_id();
       foreach ($image_ids as $id) {
+        // Check that user can access this image
+        if (!HEIRGAPR_Auth::user_can_access_image($user_id, $id)) {
+          $errors[] = ['id' => $id, 'error' => __('You do not have access to this image', 'heirloom-gallery'), 'type' => 'access_denied'];
+          $failed++;
+          continue;
+        }
+        
         $expected_modified = isset($timestamps[$id]) ? $timestamps[$id] : null;
         $validation = HEIRGAPR_Utils::validate_image_for_operation($id, $expected_modified, true);
         
@@ -1702,7 +2008,15 @@ class HEIRGAPR_AJAX {
       
       heirloom_debug_log('Bulk set-date parsed', ['year' => $year, 'is_full_date' => $is_full_date, 'date_raw' => $date_raw]);
       
+      $user_id = get_current_user_id();
       foreach ($image_ids as $id) {
+        // Check that user can access this image
+        if (!HEIRGAPR_Auth::user_can_access_image($user_id, $id)) {
+          $errors[] = ['id' => $id, 'error' => __('You do not have access to this image', 'heirloom-gallery'), 'type' => 'access_denied'];
+          $failed++;
+          continue;
+        }
+        
         $expected_modified = isset($timestamps[$id]) ? $timestamps[$id] : null;
         $validation = HEIRGAPR_Utils::validate_image_for_operation($id, $expected_modified, true);
         
@@ -1745,10 +2059,18 @@ class HEIRGAPR_AJAX {
         HEIRGAPR_Core::META_ORIG_HASH,       // heirgapr_orig_hash - original UUID (essential for serve-image.php)
         HEIRGAPR_Core::META_HASH,            // heirgapr_sha1 - duplicate detection (prevents re-uploading same file)
         HEIRGAPR_Core::META_LAST_MODIFIED_BY, // heirgapr_last_modified_by - tracks who last edited
-        HEIRGAPR_Core::META_DEL,             // heirgapr_is_deleted - deletion status (soft-delete marker)
+        HEIRGAPR_Core::META_DEL,             // heirgapr_is_deleted - soft-delete marker
       ];
       
+      $user_id = get_current_user_id();
       foreach ($image_ids as $id) {
+        // Check that user can access this image
+        if (!HEIRGAPR_Auth::user_can_access_image($user_id, $id)) {
+          $errors[] = ['id' => $id, 'error' => __('You do not have access to this image', 'heirloom-gallery'), 'type' => 'access_denied'];
+          $failed++;
+          continue;
+        }
+        
         $expected_modified = isset($timestamps[$id]) ? $timestamps[$id] : null;
         $validation = HEIRGAPR_Utils::validate_image_for_operation($id, $expected_modified, true);
         
@@ -1775,7 +2097,28 @@ class HEIRGAPR_AJAX {
         // Clear people and albums via CPT junction tables (not taxonomies)
         global $wpdb;
         $wpdb->delete($wpdb->prefix . 'heirloom_person_images', ['image_id' => $id]);
+        
+        // For albums: preserve collection uploads albums (system access links)
+        $all_albums = $wpdb->get_col($wpdb->prepare(
+          "SELECT album_id FROM {$wpdb->prefix}heirloom_album_images WHERE image_id = %d",
+          $id
+        ));
+        
+        // Identify which albums are collection uploads albums (system, not user-facing)
+        $unorganized_albums_to_preserve = [];
+        foreach ((array)$all_albums as $album_id) {
+          if (HEIRGAPR_Database::is_unorganized_album($album_id)) {
+            $unorganized_albums_to_preserve[] = (int)$album_id;
+          }
+        }
+        
+        // Delete ALL album associations
         $wpdb->delete($wpdb->prefix . 'heirloom_album_images', ['image_id' => $id]);
+        
+        // Restore unorganized albums (preserve access via collections)
+        foreach ($unorganized_albums_to_preserve as $unorganized_album_id) {
+          HEIRGAPR_Database::tag_image_to_album_cpt($id, $unorganized_album_id);
+        }
         
         // Update post modified timestamp
         wp_update_post(['ID' => $id, 'post_modified' => current_time('mysql'), 'post_modified_gmt' => current_time('mysql', true)]);
@@ -1857,17 +2200,48 @@ class HEIRGAPR_AJAX {
     }
 
     $search = sanitize_text_field(wp_unslash($_POST['search'] ?? ''));
+    $user_id = get_current_user_id();
+    $is_restricted = HEIRGAPR_Auth::is_user_restricted($user_id);
     
     global $wpdb;
-    $locations = $wpdb->get_col($wpdb->prepare("
-      SELECT DISTINCT meta_value
-      FROM {$wpdb->postmeta}
-      WHERE meta_key = %s 
-        AND meta_value != ''
-        AND meta_value LIKE %s
-      ORDER BY meta_value ASC
-      LIMIT 20
-    ", HEIRGAPR_Core::META_LOC, '%' . $wpdb->esc_like($search) . '%'));
+    
+    if ($is_restricted) {
+      // Restricted user: only get locations from images in allowed collections
+      $restrictions = HEIRGAPR_Auth::get_user_restrictions($user_id);
+      if (empty($restrictions)) {
+        wp_send_json_success(['locations' => []]);
+        return;
+      }
+      
+      $collection_ids_sql = implode(',', array_map('intval', $restrictions));
+      $album_junction = $wpdb->prefix . 'heirloom_album_images';
+      $collection_junction = $wpdb->prefix . 'heirloom_collection_albums';
+      
+      // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $collection_ids_sql and subquery are properly constructed
+      $locations = $wpdb->get_col($wpdb->prepare("
+        SELECT DISTINCT pm.meta_value
+        FROM {$wpdb->postmeta} pm
+        INNER JOIN {$album_junction} ai ON pm.post_id = ai.image_id
+        INNER JOIN {$collection_junction} ca ON ai.album_id = ca.album_id
+        WHERE pm.meta_key = %s 
+          AND pm.meta_value != ''
+          AND pm.meta_value LIKE %s
+          AND ca.collection_id IN ($collection_ids_sql)
+        ORDER BY pm.meta_value ASC
+        LIMIT 20
+      ", HEIRGAPR_Core::META_LOC, '%' . $wpdb->esc_like($search) . '%'));
+    } else {
+      // Unrestricted user: get all locations
+      $locations = $wpdb->get_col($wpdb->prepare("
+        SELECT DISTINCT meta_value
+        FROM {$wpdb->postmeta}
+        WHERE meta_key = %s 
+          AND meta_value != ''
+          AND meta_value LIKE %s
+        ORDER BY meta_value ASC
+        LIMIT 20
+      ", HEIRGAPR_Core::META_LOC, '%' . $wpdb->esc_like($search) . '%'));
+    }
     
     wp_send_json_success(['locations' => $locations ?: []]);
   }
@@ -2058,8 +2432,224 @@ class HEIRGAPR_AJAX {
     }
     
     $show_deleted = isset($_POST['show_deleted']) ? rest_sanitize_boolean(wp_unslash($_POST['show_deleted'])) : false;
-    $people = HEIRGAPR_Database::get_people_cpt($show_deleted);
-    wp_send_json_success(['people' => $people]);
+    $user_id = get_current_user_id();
+    $is_restricted = HEIRGAPR_Auth::is_user_restricted($user_id);
+    
+    // DEBUG: Gather debug info
+    $debug = [
+      'is_restricted' => $is_restricted,
+      'user_id' => $user_id,
+      'restrictions' => [],
+      'people_count' => 0,
+      'junction_count' => 0
+    ];
+    
+    if ($is_restricted) {
+      // Restricted user: only show people in their allowed collections
+      $restrictions = HEIRGAPR_Auth::get_user_restrictions($user_id);
+      $debug['restrictions'] = $restrictions;
+      
+      // Count how many people are in the junction table for these collections
+      if (!empty($restrictions)) {
+        global $wpdb;
+        $collection_junction = $wpdb->prefix . 'heirloom_collection_people';
+        $collection_ids_sql = implode(',', array_map('intval', $restrictions));
+        $junction_count = $wpdb->get_var("SELECT COUNT(*) FROM $collection_junction WHERE collection_id IN ($collection_ids_sql)");
+        $debug['junction_count'] = (int)$junction_count;
+      }
+      
+      $people = self::_get_people_for_collections($restrictions, $show_deleted);
+    } else {
+      // Unrestricted user: show all people
+      $people = HEIRGAPR_Database::get_people_cpt($show_deleted);
+    }
+    
+    $debug['people_count'] = count($people);
+    
+    $response = ['people' => $people];
+    
+    // Add debug info if enabled
+    if (defined('WP_DEBUG') && WP_DEBUG) {
+      $response['_debug'] = $debug;
+    }
+    
+    wp_send_json_success($response);
+  }
+
+  /**
+   * Helper: Get people visible in specific collections
+   * @param array $collection_ids Array of collection IDs user can access
+   * @param bool $show_deleted Show deleted people
+   * @return array Array of people filtered by collections
+   */
+  private static function _get_people_for_collections($collection_ids, $show_deleted = false) {
+    global $wpdb;
+    
+    if (empty($collection_ids)) {
+      return [];
+    }
+    
+    // Get people in the allowed collections via junction table
+    $collection_ids_sql = implode(',', array_map('intval', $collection_ids));
+    $junction_table = $wpdb->prefix . 'heirloom_collection_people';
+    
+    // Get distinct person IDs in these collections
+    // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $collection_ids_sql is properly escaped above
+    $person_ids = $wpdb->get_col(
+      "SELECT DISTINCT person_id FROM $junction_table 
+       WHERE collection_id IN ($collection_ids_sql)"
+    );
+    
+    if (empty($person_ids)) {
+      return [];
+    }
+    
+    // Get all people, then filter to only those IDs
+    $all_people = HEIRGAPR_Database::get_people_cpt($show_deleted);
+    $person_ids_int = array_map('intval', $person_ids);
+    
+    return array_values(array_filter($all_people, function($person) use ($person_ids_int) {
+      return in_array($person['id'], $person_ids_int);
+    }));
+  }
+
+  /**
+   * Helper: Get person IDs that are in allowed collections (for access control)
+   * @param array $collection_ids Array of collection IDs user can access
+   * @return array Array of person IDs in those collections
+   */
+  private static function _get_person_ids_in_collections($collection_ids) {
+    global $wpdb;
+    
+    if (empty($collection_ids)) {
+      return [];
+    }
+    
+    $collection_ids_sql = implode(',', array_map('intval', $collection_ids));
+    $junction_table = $wpdb->prefix . 'heirloom_collection_people';
+    
+    // Get distinct person IDs in these collections
+    // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $collection_ids_sql is properly escaped above
+    $person_ids = $wpdb->get_col(
+      "SELECT DISTINCT person_id FROM $junction_table 
+       WHERE collection_id IN ($collection_ids_sql)"
+    );
+    
+    return array_map('intval', $person_ids ?: []);
+  }
+
+  /**
+   * Helper: Get all person IDs tagged to an image
+   * @param int $image_id Image post ID
+   * @return array Array of person IDs
+   */
+  private static function _get_person_ids_for_image($image_id) {
+    global $wpdb;
+    $junction_table = $wpdb->prefix . 'heirloom_person_images';
+    
+    $person_ids = $wpdb->get_col($wpdb->prepare(
+      "SELECT person_id FROM $junction_table WHERE image_id = %d",
+      (int)$image_id
+    ));
+    
+    return array_map('intval', $person_ids ?: []);
+  }
+
+  /**
+   * Helper: Get person names for image, optionally filtered by allowed collections
+   * For restricted users, only returns people in their allowed collections
+   * For unrestricted users, returns all people
+   * @param int $image_id Image post ID
+   * @param int $user_id User ID for access check
+   * @return array Array of person names
+   */
+  private static function _get_person_names_for_image_filtered($image_id, $user_id) {
+    global $wpdb;
+    
+    $is_restricted = HEIRGAPR_Auth::is_user_restricted($user_id);
+    
+    if (!$is_restricted) {
+      // Unrestricted user: show all people
+      return HEIRGAPR_Database::get_person_names_for_image_cpt($image_id);
+    }
+    
+    // Restricted user: only show people in their collections
+    $allowed_collections = HEIRGAPR_Auth::get_user_restrictions($user_id);
+    if (empty($allowed_collections)) {
+      return [];
+    }
+    
+    $allowed_person_ids = self::_get_person_ids_in_collections($allowed_collections);
+    if (empty($allowed_person_ids)) {
+      return [];
+    }
+    
+    // Get all people for this image
+    $all_names = HEIRGAPR_Database::get_person_names_for_image_cpt($image_id);
+    if (empty($all_names)) {
+      return [];
+    }
+    
+    // Map names to IDs, filter to allowed
+    $junction_table = $wpdb->prefix . 'heirloom_person_images';
+    $allowed_ids_sql = implode(',', array_map('intval', $allowed_person_ids));
+    
+    // Get person IDs for these names (in this image)
+    $name_placeholders = implode(',', array_fill(0, count($all_names), '%s'));
+    // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $allowed_ids_sql and $name_placeholders are properly escaped
+    $filtered_names = $wpdb->get_col($wpdb->prepare(
+      "SELECT DISTINCT p.post_title FROM $junction_table hpi
+       INNER JOIN {$wpdb->posts} p ON hpi.person_id = p.ID
+       WHERE hpi.image_id = %d AND p.post_type = 'heirloom_person' 
+       AND p.post_status = 'publish' AND p.post_title IN ($name_placeholders)
+       AND hpi.person_id IN ($allowed_ids_sql)
+       ORDER BY hpi.created_at DESC",
+      array_merge([(int)$image_id], $all_names)
+    ));
+    
+    return $filtered_names ?: [];
+  }
+
+  /**
+   * Helper: Get all album IDs tagged to an image
+   * @param int $image_id Image post ID
+   * @return array Array of album IDs
+   */
+  private static function _get_album_ids_for_image($image_id) {
+    global $wpdb;
+    $junction_table = $wpdb->prefix . 'heirloom_album_images';
+    
+    $album_ids = $wpdb->get_col($wpdb->prepare(
+      "SELECT album_id FROM $junction_table WHERE image_id = %d",
+      (int)$image_id
+    ));
+    
+    return array_map('intval', $album_ids ?: []);
+  }
+
+  /**
+   * Helper: Get album IDs that are in allowed collections (for access control)
+   * @param array $collection_ids Array of collection IDs user can access
+   * @return array Array of album IDs in those collections
+   */
+  private static function _get_album_ids_in_collections($collection_ids) {
+    global $wpdb;
+    
+    if (empty($collection_ids)) {
+      return [];
+    }
+    
+    $collection_ids_sql = implode(',', array_map('intval', $collection_ids));
+    $collection_junction = $wpdb->prefix . 'heirloom_collection_albums';
+    
+    // Get distinct album IDs in these collections
+    // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $collection_ids_sql is properly escaped above
+    $album_ids = $wpdb->get_col(
+      "SELECT DISTINCT album_id FROM $collection_junction 
+       WHERE collection_id IN ($collection_ids_sql)"
+    );
+    
+    return array_map('intval', $album_ids ?: []);
   }
 
   public static function ajax_get_years() {
@@ -2074,8 +2664,36 @@ class HEIRGAPR_AJAX {
     }
     
     $show_deleted = isset($_POST['show_deleted']) ? rest_sanitize_boolean(wp_unslash($_POST['show_deleted'])) : false;
-    $years = HEIRGAPR_Database::get_years_cpt($show_deleted);
-    wp_send_json_success(['years' => $years]);
+    $user_id = get_current_user_id();
+    $is_restricted = HEIRGAPR_Auth::is_user_restricted($user_id);
+    
+    if ($is_restricted) {
+      // Restricted user: only get years from images in allowed collections
+      $restrictions = HEIRGAPR_Auth::get_user_restrictions($user_id);
+      if (empty($restrictions)) {
+        wp_send_json_success(['years' => []]);
+        return;
+      }
+      
+      global $wpdb;
+      $collection_ids_sql = implode(',', array_map('intval', $restrictions));
+      $album_junction = $wpdb->prefix . 'heirloom_album_images';
+      $collection_junction = $wpdb->prefix . 'heirloom_collection_albums';
+      
+      $deleted_condition = $show_deleted 
+        ? "AND pm.meta_value = '1'"
+        : "AND (pm.meta_value IS NULL OR pm.meta_value != '1')";
+      
+      // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $collection_ids_sql and $deleted_condition are properly constructed
+      $meta_del_key = HEIRGAPR_Core::META_DEL;
+      // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- Dynamic SQL fragments are intentional and safe (uses constants and wpdb table names)
+      $years = $wpdb->get_col("SELECT DISTINCT YEAR(p.post_date) as year FROM {$wpdb->posts} p INNER JOIN {$album_junction} ai ON p.ID = ai.image_id INNER JOIN {$collection_junction} ca ON ai.album_id = ca.album_id LEFT JOIN {$wpdb->postmeta} pm ON p.ID = pm.post_id AND pm.meta_key = '" . $meta_del_key . "' WHERE p.post_type = 'heirloom_image' AND p.post_status = 'publish' AND ca.collection_id IN ($collection_ids_sql) $deleted_condition ORDER BY year DESC");
+    } else {
+      // Unrestricted user: get all years
+      $years = HEIRGAPR_Database::get_years_cpt($show_deleted);
+    }
+    
+    wp_send_json_success(['years' => $years ?: []]);
   }
 
   public static function ajax_search_people() {
@@ -2098,7 +2716,17 @@ class HEIRGAPR_AJAX {
     $image_id = isset($_POST['image_id']) ? absint(wp_unslash($_POST['image_id'])) : 0;
     
     // Get people matching search using CPT
-    $people = HEIRGAPR_Database::search_people_cpt($search, 50, $image_id);
+    $user_id = get_current_user_id();
+    $is_restricted = HEIRGAPR_Auth::is_user_restricted($user_id);
+    
+    if ($is_restricted) {
+      // Restricted user: only show people in their allowed collections
+      $restrictions = HEIRGAPR_Auth::get_user_restrictions($user_id);
+      $people = self::_search_people_in_collections($search, $restrictions, 50, $image_id);
+    } else {
+      // Unrestricted user: search all people
+      $people = HEIRGAPR_Database::search_people_cpt($search, 50, $image_id);
+    }
     
     // Extract current assignments if image_id was provided
     $current_people = [];
@@ -2125,6 +2753,43 @@ class HEIRGAPR_AJAX {
       'post_modified' => $post_modified
     ]);
   }
+
+  /**
+   * Helper: Search people in specific collections
+   * @param string $search Search term
+   * @param array $collection_ids Array of collection IDs user can access
+   * @param int $limit Maximum results
+   * @param int $image_id Optional image ID to check assignments
+   * @return array Search results
+   */
+  private static function _search_people_in_collections($search, $collection_ids, $limit = 50, $image_id = 0) {
+    if (empty($collection_ids)) {
+      return [];
+    }
+    
+    // Get all people visible in these collections
+    $all_people = self::_get_people_for_collections($collection_ids, false);
+    
+    // Filter by search term
+    if (!empty($search)) {
+      $search_lower = strtolower($search);
+      $all_people = array_values(array_filter($all_people, function($person) use ($search_lower) {
+        return stripos($person['name'], $search_lower) !== false;
+      }));
+    }
+    
+    // Check assignments if image_id provided
+    if ($image_id > 0) {
+      $assigned_ids = HEIRGAPR_Database::get_people_for_image_cpt($image_id);
+      foreach ($all_people as &$person) {
+        $person['is_assigned'] = in_array($person['id'], $assigned_ids);
+      }
+    }
+    
+    // Limit results
+    return array_slice($all_people, 0, $limit);
+  }
+
   public static function ajax_search_albums() {
     // Explicit nonce check for WordPress.org compliance
     $nonce_verified = check_ajax_referer(
@@ -2145,7 +2810,39 @@ class HEIRGAPR_AJAX {
     $image_id = isset($_POST['image_id']) ? absint(wp_unslash($_POST['image_id'])) : 0;
     
     // Get albums matching search using CPT - includes is_assigned flag from junction table
-    $albums = HEIRGAPR_Database::search_albums_cpt($search, 50, $image_id);
+    $user_id = get_current_user_id();
+    $is_restricted = HEIRGAPR_Auth::is_user_restricted($user_id);
+    
+    // DEBUG: Gather debug info
+    $debug = [
+      'is_restricted' => $is_restricted,
+      'user_id' => $user_id,
+      'restrictions' => [],
+      'albums_count' => 0,
+      'junction_count' => 0
+    ];
+    
+    if ($is_restricted) {
+      // Restricted user: only show albums in their allowed collections
+      $restrictions = HEIRGAPR_Auth::get_user_restrictions($user_id);
+      $debug['restrictions'] = $restrictions;
+      
+      // Count how many albums are in the junction table for these collections
+      if (!empty($restrictions)) {
+        global $wpdb;
+        $collection_junction = $wpdb->prefix . 'heirloom_collection_albums';
+        $collection_ids_sql = implode(',', array_map('intval', $restrictions));
+        $junction_count = $wpdb->get_var("SELECT COUNT(*) FROM $collection_junction WHERE collection_id IN ($collection_ids_sql)");
+        $debug['junction_count'] = (int)$junction_count;
+      }
+      
+      $albums = self::_search_albums_in_collections($search, $restrictions, 50, $image_id);
+    } else {
+      // Unrestricted user: search all albums
+      $albums = HEIRGAPR_Database::search_albums_cpt($search, 50, $image_id);
+    }
+    
+    $debug['albums_count'] = count($albums);
     
     // Extract current assignments if image_id was provided
     // search_albums_cpt() already populates is_assigned by checking the junction table
@@ -2167,11 +2864,112 @@ class HEIRGAPR_AJAX {
       }
     }
     
-    wp_send_json_success([
+    $response = [
       'albums' => $albums,
       'current_albums' => $current_albums,
       'post_modified' => $post_modified
-    ]);
+    ];
+    
+    // Add debug info if enabled
+    if (defined('WP_DEBUG') && WP_DEBUG) {
+      $response['_debug'] = $debug;
+    }
+    
+    wp_send_json_success($response);
+  }
+
+  /**
+   * Helper: Search albums in specific collections
+   * @param string $search Search term
+   * @param array $collection_ids Array of collection IDs user can access
+   * @param int $limit Maximum results
+   * @param int $image_id Optional image ID to check assignments
+   * @return array Search results
+   */
+  private static function _search_albums_in_collections($search, $collection_ids, $limit = 50, $image_id = 0) {
+    if (empty($collection_ids)) {
+      return [];
+    }
+    
+    global $wpdb;
+    $collection_ids_sql = implode(',', array_map('intval', $collection_ids));
+    $collection_junction = $wpdb->prefix . 'heirloom_collection_albums';
+    $album_images_junction = $wpdb->prefix . 'heirloom_album_images';
+    
+    // Build query to get albums in these collections
+    // Properly handle search term with prepared statements
+    if (!empty($search)) {
+      $search_term = '%' . $wpdb->esc_like($search) . '%';
+      // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $collection_ids_sql properly escaped above
+      $albums = $wpdb->get_results($wpdb->prepare(
+        "SELECT DISTINCT p.ID, p.post_title, p.post_name 
+         FROM {$wpdb->posts} p
+         INNER JOIN $collection_junction ca ON p.ID = ca.album_id
+         WHERE p.post_type = 'heirloom_album'
+         AND p.post_status = 'publish'
+         AND ca.collection_id IN ($collection_ids_sql)
+         AND p.post_title LIKE %s
+         ORDER BY p.post_title ASC
+         LIMIT %d",
+        $search_term,
+        $limit
+      ));
+    } else {
+      // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $collection_ids_sql properly escaped above
+      $albums = $wpdb->get_results(
+        "SELECT DISTINCT p.ID, p.post_title, p.post_name 
+         FROM {$wpdb->posts} p
+         INNER JOIN $collection_junction ca ON p.ID = ca.album_id
+         WHERE p.post_type = 'heirloom_album'
+         AND p.post_status = 'publish'
+         AND ca.collection_id IN ($collection_ids_sql)
+         ORDER BY p.post_title ASC
+         LIMIT " . intval($limit)
+      );
+    }
+    
+    if (empty($albums)) {
+      return [];
+    }
+    
+    // Format albums and get additional data
+    $result = [];
+    foreach ($albums as $album) {
+      // Skip unorganized albums - they're for uploads only
+      if (HEIRGAPR_Database::is_unorganized_album($album->ID)) {
+        continue;
+      }
+      
+      // Count images in this album
+      $count = $wpdb->get_var($wpdb->prepare(
+        "SELECT COUNT(*) FROM $album_images_junction 
+         INNER JOIN {$wpdb->posts} p ON {$album_images_junction}.image_id = p.ID
+         WHERE {$album_images_junction}.album_id = %d
+         AND p.post_type = 'attachment'
+         AND p.post_status = 'inherit'",
+        $album->ID
+      ));
+      
+      // Check if this album is assigned to the image
+      $is_assigned = false;
+      if ($image_id > 0) {
+        $is_assigned = (bool)$wpdb->get_var($wpdb->prepare(
+          "SELECT COUNT(*) FROM $album_images_junction WHERE image_id = %d AND album_id = %d",
+          (int)$image_id,
+          (int)$album->ID
+        ));
+      }
+      
+      $result[] = [
+        'slug' => $album->post_name,
+        'name' => $album->post_title,
+        'id' => (int)$album->ID,
+        'count' => (int)$count,
+        'is_assigned' => $is_assigned
+      ];
+    }
+    
+    return $result;
   }
 
   // ========================================
@@ -2629,6 +3427,12 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
     $id = isset($_POST['id']) ? absint(wp_unslash($_POST['id'])) : 0;
     if ($id < 1) wp_send_json_error(['message' => __('Invalid image ID', 'heirloom-gallery')], 400);
     
+    // Check that restricted user can access this image
+    $user_id = get_current_user_id();
+    if (!HEIRGAPR_Auth::user_can_access_image($user_id, $id)) {
+      wp_send_json_error(['message' => __('You do not have access to this image', 'heirloom-gallery')], 403);
+    }
+    
     delete_post_meta($id, HEIRGAPR_Core::META_DEL);
     
     wp_send_json_success(['message' => __('Image restored', 'heirloom-gallery')]);
@@ -2823,8 +3627,8 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
       wp_send_json_error(['message' => __('You cannot delete your own account.', 'heirloom-gallery')]);
     }
     
-    // Delete user and reassign their posts to current admin
-    $result = wp_delete_user($user_id, get_current_user_id());
+    // Delete user and leave their posts as orphaned (showing "Unknown" as author)
+    $result = wp_delete_user($user_id);
     
     if (!$result) {
       wp_send_json_error(['message' => __('Failed to delete user.', 'heirloom-gallery')]);
@@ -3130,6 +3934,7 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
           'role' => $user_role,
           'avatar' => get_avatar_url($wp_user->ID, ['size' => 32]),
           'is_blocked' => (bool)get_user_meta($wp_user->ID, 'heirgapr_user_blocked_access', true),
+          'is_restricted' => HEIRGAPR_Auth::is_user_restricted($wp_user->ID),
           'has_custom_capabilities' => HEIRGAPR_Auth::has_custom_capabilities($wp_user->ID),
           'debug_email_from_db' => $wp_user->user_email,  // TEMPORARY: See what email we're actually sending
           'analytics' => [
@@ -3404,6 +4209,30 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
       
       // Compute directly from engagement tables - no stale cache
       $where_clause = "p.post_type = %s AND p.post_status = %s";
+      $join_clause_extra = ""; // Extra joins for collection filtering
+      
+      // Exclude system-generated unorganized albums from dropdown
+      $where_clause .= $wpdb->prepare(
+        " AND p.ID NOT IN (SELECT post_id FROM {$wpdb->prefix}postmeta WHERE meta_key = %s AND meta_value = '1')",
+        HEIRGAPR_Core::META_ALBUM_IS_UNORGANIZED
+      );
+      
+      // Filter by user's accessible collections if user is restricted
+      $user_id = get_current_user_id();
+      $is_user_restricted = is_user_logged_in() && HEIRGAPR_Auth::is_user_restricted($user_id);
+      
+      if ($is_user_restricted) {
+        $allowed_collections = HEIRGAPR_Auth::get_user_restrictions($user_id);
+        if (!empty($allowed_collections)) {
+          // Only show albums from collections the user has access to
+          $collection_ids = implode(',', array_map('intval', $allowed_collections));
+          $join_clause_extra = "INNER JOIN {$wpdb->prefix}heirloom_collection_albums ca ON p.ID = ca.album_id";
+          $where_clause .= " AND ca.collection_id IN (" . $collection_ids . ")";
+        } else {
+          // User is restricted but has no allowed collections - show no albums
+          $where_clause .= " AND 1=0";
+        }
+      }
       
       // Check if engagement tables exist (only if engagement add-on is installed)
       $engagement_tables_exist = (
@@ -3421,6 +4250,9 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
         // Fallback: no engagement tables - just get basic album data
         $join_clause = "LEFT JOIN {$wpdb->prefix}heirloom_album_images ai ON p.ID = ai.album_id";
       }
+      
+      // Combine join clauses
+      $join_clause = $join_clause_extra . " " . $join_clause;
       
       if (!$include_zero_engagement && !$engagement_tables_exist) {
         // Can't filter by engagement if tables don't exist - just include all albums
@@ -3664,6 +4496,7 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
     }
 
     $album_name = isset($_POST['album_name']) ? sanitize_text_field(wp_unslash($_POST['album_name'])) : '';
+    $description = isset($_POST['description']) ? sanitize_textarea_field(wp_unslash($_POST['description'])) : '';
     
     if (!$album_name) {
       wp_send_json_error(['message' => __('Album name is required', 'heirloom-gallery')]);
@@ -3696,6 +4529,56 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
       wp_send_json_error(['message' => $album_id->get_error_message()]);
     }
     
+    // Save album metadata (description)
+    if (!empty($description)) {
+      HEIRGAPR_Database::update_album_metadata($album_id, $description, 0);
+    }
+    
+    // Validate collection associations for restricted managers
+    $current_user_id = get_current_user_id();
+    $is_restricted = HEIRGAPR_Auth::is_user_restricted($current_user_id);
+    
+    if ($is_restricted) {
+      $collections = isset($_POST['collections']) ? wp_unslash($_POST['collections']) : [];
+      
+      // Ensure collections is an array
+      if (!is_array($collections)) {
+        $collections = [];
+      }
+      
+      // Sanitize collection IDs
+      $collections = array_filter(array_map('intval', $collections));
+      
+      // Validate that user has access to all selected collections
+      $user_collections_meta = get_user_meta($current_user_id, HEIRGAPR_Core::META_USER_RESTRICTIONS, true);
+      $user_collections = $user_collections_meta ? (array)$user_collections_meta : [];
+      $user_collection_ids = array_map('intval', $user_collections);
+      
+      // Verify all selected collections belong to user's accessible collections
+      foreach ($collections as $collection_id) {
+        if (!in_array($collection_id, $user_collection_ids)) {
+          // User tried to associate album with a collection they don't have access to
+          wp_delete_post($album_id, true);
+          wp_send_json_error(['message' => __('Invalid collection selection', 'heirloom-gallery')], 403);
+        }
+      }
+      
+      // Associate album to selected collections via junction table
+      global $wpdb;
+      $junction_table = $wpdb->prefix . 'heirloom_collection_albums';
+      
+      foreach ($collections as $collection_id) {
+        $wpdb->insert(
+          $junction_table,
+          [
+            'collection_id' => $collection_id,
+            'album_id' => $album_id,
+          ],
+          ['%d', '%d']
+        );
+      }
+    }
+    
     $t_end = microtime(true);
     heirloom_debug_log('[AJAX] ajax_add_album() TOTAL TIME: ' . round(($t_end - $t_start) * 1000, 2) . 'ms');
     
@@ -3721,6 +4604,12 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
     
     if (!$album_id || !$new_name) {
       wp_send_json_error(['message' => __('Invalid album ID or name.', 'heirloom-gallery')]);
+    }
+    
+    // Check if user can access this album (for restricted users)
+    $user_id = get_current_user_id();
+    if (!HEIRGAPR_Auth::user_can_access_album($user_id, $album_id)) {
+      wp_send_json_error(['message' => 'You do not have access to this album'], 403);
     }
     
     $max_len = heirgapr_MAX_NAME_LENGTH;
@@ -3768,11 +4657,25 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
     if (!$album_id) {
       wp_send_json_error(['message' => __('Invalid album ID', 'heirloom-gallery')]);
     }
+    if (!$album_id) {
+      wp_send_json_error(['message' => __('Invalid album ID', 'heirloom-gallery')]);
+    }
+    
+    // Check if user can access this album (for restricted users)
+    $user_id = get_current_user_id();
+    if (!HEIRGAPR_Auth::user_can_access_album($user_id, $album_id)) {
+      wp_send_json_error(['message' => 'You do not have access to this album'], 403);
+    }
     
     // Check if album exists and has photos
     $album = get_post($album_id);
     if (!$album || $album->post_type !== 'heirloom_album') {
       wp_send_json_error(['message' => __('Album not found', 'heirloom-gallery')]);
+    }
+
+    // Prevent deletion of collection uploads albums
+    if (!HEIRGAPR_Auth::can_delete_album($album_id)) {
+      wp_send_json_error(['message' => __('This album is system-protected and cannot be deleted.', 'heirloom-gallery')], 403);
     }
     
     $image_count = HEIRGAPR_Database::get_album_image_count_cpt($album_id);
@@ -3799,6 +4702,9 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
     global $wpdb;
     $wpdb->delete($wpdb->prefix . 'heirloom_album_images', ['album_id' => $album_id]);
     
+    // Clean up collection-album associations (album removed from all collections)
+    $wpdb->delete($wpdb->prefix . 'heirloom_collection_albums', ['album_id' => $album_id]);
+    
     // Clean up any shares for this album
     $wpdb->delete(
       $wpdb->prefix . 'heirloom_shares',
@@ -3819,6 +4725,12 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
     
     if (!$album_id) {
       wp_send_json_error(['message' => __('Invalid album ID', 'heirloom-gallery')]);
+    }
+    
+    // Check if user can access this album (for restricted users)
+    $user_id = get_current_user_id();
+    if (!HEIRGAPR_Auth::user_can_access_album($user_id, $album_id)) {
+      wp_send_json_error(['message' => 'You do not have access to this album'], 403);
     }
     
     $album = get_post($album_id);
@@ -3859,9 +4771,20 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
       wp_send_json_error(['message' => __('Album name is required', 'heirloom-gallery')]);
     }
     
+    // Check if user can access this album (for restricted users)
+    $user_id = get_current_user_id();
+    if (!HEIRGAPR_Auth::user_can_access_album($user_id, $album_id)) {
+      wp_send_json_error(['message' => 'You do not have access to this album'], 403);
+    }
+    
     $album = get_post($album_id);
     if (!$album || $album->post_type !== 'heirloom_album') {
       wp_send_json_error(['message' => __('Album not found', 'heirloom-gallery')]);
+    }
+
+    // Prevent editing of collection uploads albums
+    if (!HEIRGAPR_Auth::can_edit_album($album_id)) {
+      wp_send_json_error(['message' => __('This album is system-protected and cannot be edited.', 'heirloom-gallery')], 403);
     }
     
     // Update album post title
@@ -3898,6 +4821,12 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
     
     if (!$album_id) {
       wp_send_json_error(['message' => __('Invalid album ID', 'heirloom-gallery')]);
+    }
+    
+    // Check if user can access this album (for restricted users)
+    $user_id = get_current_user_id();
+    if (!HEIRGAPR_Auth::user_can_access_album($user_id, $album_id)) {
+      wp_send_json_error(['message' => 'You do not have access to this album'], 403);
     }
     
     $album = get_post($album_id);
@@ -3995,11 +4924,13 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
       wp_send_json_error(['message' => $verify['error']], 403);
     }
 
+    $user_id = get_current_user_id();
     $display_name = isset($_POST['display_name']) ? sanitize_text_field(wp_unslash($_POST['display_name'])) : '';
     $first_name = isset($_POST['first_name']) ? sanitize_text_field(wp_unslash($_POST['first_name'])) : '';
     $last_name = isset($_POST['last_name']) ? sanitize_text_field(wp_unslash($_POST['last_name'])) : '';
     $birth_date = isset($_POST['birth_date']) ? sanitize_text_field(wp_unslash($_POST['birth_date'])) : '';
     $bio = isset($_POST['bio']) ? wp_kses_post(wp_unslash($_POST['bio'])) : '';
+    $collection_ids_raw = isset($_POST['collection_ids']) ? wp_unslash($_POST['collection_ids']) : [];
     
     if (!$display_name) {
       wp_send_json_error(['message' => __('Display name is required.', 'heirloom-gallery')]);
@@ -4031,6 +4962,44 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
     update_post_meta($person_id, 'heirgapr_birth_date', $birth_date);
     update_post_meta($person_id, 'heirgapr_bio', $bio);
     
+    // Handle collection assignments
+    global $wpdb;
+    $table = $wpdb->prefix . 'heirloom_collection_people';
+    $collections_to_add = [];
+    
+    // If collection_ids is "all" (unrestricted user selecting checkbox), add to all collections
+    if ($collection_ids_raw === 'all') {
+      $collections = HEIRGAPR_Database::get_collections();
+      if (!empty($collections)) {
+        foreach ($collections as $collection) {
+          $collections_to_add[] = $collection->ID;
+        }
+      }
+    } 
+    // If collection_ids is an array (restricted user, automatically set to their collections)
+    elseif (is_array($collection_ids_raw) && !empty($collection_ids_raw)) {
+      $collection_ids_filtered = array_filter(array_map('intval', $collection_ids_raw));
+      
+      // For restricted users, only allow adding to their accessible collections
+      if (HEIRGAPR_Auth::is_user_restricted($user_id)) {
+        $user_collections = HEIRGAPR_Auth::get_user_restrictions($user_id);
+        $collections_to_add = array_intersect($collection_ids_filtered, $user_collections);
+      } else {
+        $collections_to_add = $collection_ids_filtered;
+      }
+    }
+    
+    // Insert collection-people entries
+    if (!empty($collections_to_add)) {
+      foreach ($collections_to_add as $collection_id) {
+        $wpdb->insert(
+          $table,
+          ['collection_id' => $collection_id, 'person_id' => $person_id],
+          ['%d', '%d']
+        );
+      }
+    }
+    
     wp_send_json_success(['message' => __('Person added successfully.', 'heirloom-gallery'), 'person_id' => $person_id]);
   }
 
@@ -4048,6 +5017,7 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
     $last_name = sanitize_text_field(wp_unslash($_POST['last_name'] ?? ''));
     $birth_date = sanitize_text_field(wp_unslash($_POST['birth_date'] ?? ''));
     $bio = wp_kses_post(wp_unslash($_POST['bio'] ?? ''));
+    $collection_ids_raw = isset($_POST['collection_ids']) ? (array)wp_unslash($_POST['collection_ids']) : [];
     
     if (!$person_id || !$display_name) {
       wp_send_json_error(['message' => __('Invalid person ID or display name.', 'heirloom-gallery')]);
@@ -4078,6 +5048,34 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
     update_post_meta($person_id, 'heirgapr_last_name', $last_name);
     update_post_meta($person_id, 'heirgapr_birth_date', $birth_date);
     update_post_meta($person_id, 'heirgapr_bio', $bio);
+    
+    // Handle collection updates (for restricted users)
+    if (!empty($collection_ids_raw)) {
+      $user_id = get_current_user_id();
+      $collection_ids = array_filter(array_map('intval', $collection_ids_raw));
+      
+      // For restricted users, only allow updating collections they have access to
+      $allowed_collections = $collection_ids;
+      if (HEIRGAPR_Auth::is_user_restricted($user_id)) {
+        $user_collections = HEIRGAPR_Auth::get_user_restrictions($user_id);
+        // Intersect: only allow updating collections the user has access to
+        $allowed_collections = array_intersect($collection_ids, $user_collections);
+      }
+      
+      // Delete all existing collection-people entries for this person
+      global $wpdb;
+      $table = $wpdb->prefix . 'heirloom_collection_people';
+      $wpdb->delete($table, ['person_id' => $person_id], ['%d']);
+      
+      // Insert new collection-people entries
+      foreach ($allowed_collections as $collection_id) {
+        $wpdb->insert(
+          $table,
+          ['collection_id' => $collection_id, 'person_id' => $person_id],
+          ['%d', '%d']
+        );
+      }
+    }
     
     wp_send_json_success(['message' => __('Person updated successfully.', 'heirloom-gallery')]);
   }
@@ -4124,6 +5122,35 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
       'bio' => $bio,
       'avatar_url' => $avatar_url,
     ]);
+  }
+
+  public static function ajax_get_person_collections() {
+    $verify = HEIRGAPR_Auth::verify_ajax_request('heirgapr_get_person_collections');
+    if (!$verify['allowed']) {
+      wp_send_json_error(['message' => $verify['error']], 403);
+    }
+    
+    $person_id = intval($_POST['person_id'] ?? 0);
+    
+    if (!$person_id) {
+      wp_send_json_error(['message' => __('Invalid person ID', 'heirloom-gallery')]);
+    }
+    
+    $person = get_post($person_id);
+    if (!$person || $person->post_type !== 'heirloom_person') {
+      wp_send_json_error(['message' => __('Person not found', 'heirloom-gallery')]);
+    }
+    
+    global $wpdb;
+    $table = $wpdb->prefix . 'heirloom_collection_people';
+    
+    // Get collection IDs for this person
+    $collection_ids = $wpdb->get_col($wpdb->prepare(
+      "SELECT collection_id FROM $table WHERE person_id = %d ORDER BY collection_id",
+      $person_id
+    ));
+    
+    wp_send_json_success(['collection_ids' => array_map('intval', (array)$collection_ids)]);
   }
 
   public static function ajax_delete_person() {
@@ -4201,8 +5228,38 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
       wp_send_json_error(['message' => __('Person not found', 'heirloom-gallery')]);
     }
     
+    // Check user can access this person (if restricted)
+    $user_id = get_current_user_id();
+    $is_restricted = HEIRGAPR_Auth::is_user_restricted($user_id);
+    
+    if ($is_restricted) {
+      // Restricted user: verify person is in one of their allowed collections
+      $restrictions = HEIRGAPR_Auth::get_user_restrictions($user_id);
+      global $wpdb;
+      $table = $wpdb->prefix . 'heirloom_collection_people';
+      $collection_ids_sql = implode(',', array_map('intval', $restrictions));
+      
+      // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $collection_ids_sql is properly escaped above
+      $found = $wpdb->get_var(
+        "SELECT COUNT(*) FROM $table 
+         WHERE collection_id IN ($collection_ids_sql) 
+         AND person_id = " . intval($person_id)
+      );
+      
+      if (!$found) {
+        wp_send_json_error(['message' => __('You do not have access to this person', 'heirloom-gallery')], 403);
+      }
+    }
+    
     // Get images for this person using CPT junction table
     $image_ids = HEIRGAPR_Database::get_images_for_person_cpt($person_id, 'date');
+    
+    // Filter by user domain if restricted
+    if ($is_restricted) {
+      $image_ids = array_filter($image_ids, function($image_id) use ($user_id) {
+        return HEIRGAPR_Auth::user_can_access_image($user_id, $image_id);
+      });
+    }
     
     // Paginate the results
     $total = count($image_ids);
@@ -5062,6 +6119,12 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
       wp_send_json_error(['message' => __('Invalid image ID', 'heirloom-gallery')]);
     }
     
+    // Check that restricted user can access this image
+    $user_id = get_current_user_id();
+    if (!HEIRGAPR_Auth::user_can_access_image($user_id, $image_id)) {
+      wp_send_json_error(['message' => __('You do not have access to this image', 'heirloom-gallery')], 403);
+    }
+    
     // Clean up physical files before deleting the post
     HEIRGAPR_Files::delete_image_files($image_id);
     
@@ -5095,11 +6158,69 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
 
   private static function albums_with_counts() {
     $albums = HEIRGAPR_Database::get_albums_cpt(false);
+    
+    // Filter out unorganized albums (system plumbing, not user-facing)
+    $albums = array_filter($albums, function($album) {
+      return !HEIRGAPR_Database::is_unorganized_album($album['id']);
+    });
+    
+    // Filter by user access for restricted users
+    $user_id = get_current_user_id();
+    $is_restricted = HEIRGAPR_Auth::is_user_restricted($user_id);
+    
+    if ($is_restricted) {
+      // Get user's accessible collections
+      $user_collections_meta = get_user_meta($user_id, HEIRGAPR_Core::META_USER_RESTRICTIONS, true);
+      $user_collections = $user_collections_meta ? (array)$user_collections_meta : [];
+      $user_collection_ids = array_map('intval', $user_collections);
+      
+      heirloom_debug_log('[albums_with_counts] Restricted user ' . $user_id . ' has collections: ' . json_encode($user_collection_ids));
+      
+      if (!empty($user_collection_ids)) {
+        // Only show albums that belong to user's accessible collections
+        global $wpdb;
+        $junction_table = $wpdb->prefix . 'heirloom_collection_albums';
+        
+        // Get album IDs that belong to user's collections
+        $placeholders = implode(',', array_fill(0, count($user_collection_ids), '%d'));
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Placeholders are safely generated from array_fill
+        $accessible_album_ids = $wpdb->get_col($wpdb->prepare(
+          "SELECT DISTINCT album_id FROM {$junction_table} WHERE collection_id IN ({$placeholders})",
+          ...$user_collection_ids
+        ));
+        
+        heirloom_debug_log('[albums_with_counts] Accessible album IDs: ' . json_encode($accessible_album_ids));
+        heirloom_debug_log('[albums_with_counts] Total albums before filter: ' . count($albums));
+        
+        // Filter albums to only those in user's accessible collections
+        $albums = array_filter($albums, function($album) use ($accessible_album_ids) {
+          return in_array($album['id'], $accessible_album_ids);
+        });
+        
+        heirloom_debug_log('[albums_with_counts] Total albums after filter: ' . count($albums));
+      } else {
+        // Restricted user with no collection access - show no albums
+        heirloom_debug_log('[albums_with_counts] Restricted user ' . $user_id . ' has no collection access');
+        $albums = [];
+      }
+    }
+
     return $albums;
   }
 
   private static function people_with_counts() {
-    $people = HEIRGAPR_Database::get_people_cpt(false);
+    $user_id = get_current_user_id();
+    $is_restricted = HEIRGAPR_Auth::is_user_restricted($user_id);
+    
+    if ($is_restricted) {
+      // Restricted user: only show people in their allowed collections
+      $restrictions = HEIRGAPR_Auth::get_user_restrictions($user_id);
+      $people = self::_get_people_for_collections($restrictions, false);
+    } else {
+      // Unrestricted user: show all people
+      $people = HEIRGAPR_Database::get_people_cpt(false);
+    }
+    
     return $people;
   }
 
@@ -5129,8 +6250,6 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
   // ========================================
   // COLLECTIONS
   // ========================================
-  // COLLECTIONS
-  // ========================================
 
   public static function ajax_get_collections() {
     $verify = HEIRGAPR_Auth::verify_ajax_request('heirgapr_get_collections');
@@ -5138,7 +6257,18 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
       wp_send_json_error(['message' => $verify['error']], 403);
     }
 
-    $collections = HEIRGAPR_Database::get_collections();
+    $user_id = get_current_user_id();
+    
+    $all_collections = HEIRGAPR_Database::get_collections();
+    
+    // Filter by user access - only show collections the user can access
+    $collections = [];
+    foreach ($all_collections as $col) {
+      if (HEIRGAPR_Auth::user_can_access_collection($user_id, $col->ID)) {
+        $collections[] = $col;
+      }
+    }
+    
     wp_send_json_success(['collections' => $collections]);
   }
 
@@ -5147,142 +6277,262 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
     if (!$verify['allowed']) {
       wp_send_json_error(['message' => $verify['error']], 403);
     }
+
+    $user_id = get_current_user_id();
     
-    if (!current_user_can('manage_options') && !self::user_can('can_manage_albums')) {
-      wp_send_json_error('Insufficient permissions');
+    // Restricted users cannot manage collections
+    if (HEIRGAPR_Auth::is_user_restricted($user_id)) {
+      wp_send_json_error(['message' => 'Restricted users cannot manage collections'], 403);
     }
 
     $collection_id = isset($_POST['collection_id']) ? intval($_POST['collection_id']) : 0;
     if (!$collection_id) {
-      wp_send_json_error('Collection ID is required');
+      wp_send_json_error(['message' => __('Collection ID required', 'heirloom-gallery')], 400);
     }
 
     $collection = HEIRGAPR_Database::get_collection($collection_id);
     if (!$collection) {
-      wp_send_json_error('Collection not found');
+      wp_send_json_error(['message' => __('Collection not found', 'heirloom-gallery')], 404);
     }
 
     wp_send_json_success(['collection' => $collection]);
   }
 
   public static function ajax_add_collection() {
-    check_ajax_referer('heirgapr_admin_nonce', 'security');
-    
     $verify = HEIRGAPR_Auth::verify_ajax_request('heirgapr_add_collection');
     if (!$verify['allowed']) {
       wp_send_json_error(['message' => $verify['error']], 403);
     }
+
+    $user_id = get_current_user_id();
     
-    if (!current_user_can('manage_options') && !self::user_can('can_manage_albums')) {
-      wp_send_json_error('Insufficient permissions');
+    // Restricted users cannot manage collections
+    if (HEIRGAPR_Auth::is_user_restricted($user_id)) {
+      wp_send_json_error(['message' => 'Restricted users cannot manage collections'], 403);
     }
 
-    $name = isset($_POST['name']) ? sanitize_text_field(wp_unslash($_POST['name'])): '';
-    $description = isset($_POST['description']) ? sanitize_textarea_field(wp_unslash($_POST['description'])): '';
-    $album_ids = isset($_POST['album_ids']) ? array_map('sanitize_text_field', (array)wp_unslash($_POST['album_ids'])) : [];
+    $name = isset($_POST['name']) ? sanitize_text_field(wp_unslash($_POST['name'])) : '';
+    $description = isset($_POST['description']) ? sanitize_textarea_field(wp_unslash($_POST['description'])) : '';
+    $album_ids = isset($_POST['album_ids']) ? array_map('intval', (array)wp_unslash($_POST['album_ids'])) : [];
+    $add_all_people = isset($_POST['add_all_people']) && $_POST['add_all_people'] === '1';
 
     if (empty($name)) {
-      wp_send_json_error('Collection name is required');
+      wp_send_json_error(['message' => __('Collection name is required', 'heirloom-gallery')], 400);
     }
 
     $collection_id = HEIRGAPR_Database::save_collection(0, $name, $description, $album_ids);
     
     if (is_wp_error($collection_id)) {
-      wp_send_json_error($collection_id->get_error_message());
+      wp_send_json_error(['message' => $collection_id->get_error_message()], 400);
+    }
+
+    // Add all existing people to collection if checkbox was checked
+    if ($add_all_people) {
+      global $wpdb;
+      $table = $wpdb->prefix . 'heirloom_collection_people';
+      
+      // Get all people
+      $people = HEIRGAPR_Database::get_people_cpt();
+      
+      if (!empty($people)) {
+        foreach ($people as $person) {
+          $wpdb->insert(
+            $table,
+            ['collection_id' => $collection_id, 'person_id' => $person['id']],
+            ['%d', '%d']
+          );
+        }
+      }
     }
 
     $collection = HEIRGAPR_Database::get_collection($collection_id);
     wp_send_json_success([
-      'message' => 'Collection created successfully',
+      'message' => __('Collection created successfully', 'heirloom-gallery'),
       'collection' => $collection,
     ]);
   }
 
   public static function ajax_edit_collection() {
-    check_ajax_referer('heirgapr_admin_nonce', 'security');
-    
     $verify = HEIRGAPR_Auth::verify_ajax_request('heirgapr_edit_collection');
     if (!$verify['allowed']) {
       wp_send_json_error(['message' => $verify['error']], 403);
     }
+
+    $user_id = get_current_user_id();
     
-    if (!current_user_can('manage_options') && !self::user_can('can_manage_albums')) {
-      wp_send_json_error('Insufficient permissions');
+    // Restricted users cannot manage collections
+    if (HEIRGAPR_Auth::is_user_restricted($user_id)) {
+      wp_send_json_error(['message' => 'Restricted users cannot manage collections'], 403);
     }
 
-    $collection_id = isset($_POST['collection_id']) ? intval(wp_unslash($_POST['collection_id'])) : 0;
-    $name = isset($_POST['name']) ? sanitize_text_field(wp_unslash($_POST['name'])): '';
-    $description = isset($_POST['description']) ? sanitize_textarea_field(wp_unslash($_POST['description'])): '';
-    $album_ids = isset($_POST['album_ids']) ? array_map('sanitize_text_field', (array)wp_unslash($_POST['album_ids'])) : [];
+    $collection_id = isset($_POST['collection_id']) ? intval($_POST['collection_id']) : 0;
+    $name = isset($_POST['name']) ? sanitize_text_field(wp_unslash($_POST['name'])) : '';
+    $description = isset($_POST['description']) ? sanitize_textarea_field(wp_unslash($_POST['description'])) : '';
+    $album_ids = isset($_POST['album_ids']) ? array_map('intval', (array)wp_unslash($_POST['album_ids'])) : [];
 
-    if (!$collection_id || !HEIRGAPR_Database::get_collection($collection_id)) {
-      wp_send_json_error('Collection not found');
+    if (!$collection_id) {
+      wp_send_json_error(['message' => __('Collection ID required', 'heirloom-gallery')], 400);
+    }
+
+    if (!HEIRGAPR_Database::get_collection($collection_id)) {
+      wp_send_json_error(['message' => __('Collection not found', 'heirloom-gallery')], 404);
     }
 
     if (empty($name)) {
-      wp_send_json_error('Collection name is required');
+      wp_send_json_error(['message' => __('Collection name is required', 'heirloom-gallery')], 400);
     }
 
     $result = HEIRGAPR_Database::save_collection($collection_id, $name, $description, $album_ids);
     
     if (is_wp_error($result)) {
-      wp_send_json_error($result->get_error_message());
+      wp_send_json_error(['message' => $result->get_error_message()], 400);
     }
 
     $collection = HEIRGAPR_Database::get_collection($collection_id);
     wp_send_json_success([
-      'message' => 'Collection updated successfully',
+      'message' => __('Collection updated successfully', 'heirloom-gallery'),
       'collection' => $collection,
     ]);
   }
 
   public static function ajax_delete_collection() {
-    check_ajax_referer('heirgapr_admin_nonce', 'security');
-    
     $verify = HEIRGAPR_Auth::verify_ajax_request('heirgapr_delete_collection');
     if (!$verify['allowed']) {
       wp_send_json_error(['message' => $verify['error']], 403);
     }
+
+    $user_id = get_current_user_id();
     
-    if (!current_user_can('manage_options') && !self::user_can('can_manage_albums')) {
-      wp_send_json_error('Insufficient permissions');
+    // Restricted users cannot manage collections
+    if (HEIRGAPR_Auth::is_user_restricted($user_id)) {
+      wp_send_json_error(['message' => 'Restricted users cannot manage collections'], 403);
     }
 
     $collection_id = isset($_POST['collection_id']) ? intval($_POST['collection_id']) : 0;
-
     if (!$collection_id) {
-      wp_send_json_error('Collection ID required');
+      wp_send_json_error(['message' => __('Collection ID required', 'heirloom-gallery')], 400);
     }
 
     $success = HEIRGAPR_Database::delete_collection($collection_id);
-    
     if (!$success) {
-      wp_send_json_error('Failed to delete collection');
+      wp_send_json_error(['message' => __('Failed to delete collection', 'heirloom-gallery')], 400);
     }
 
     wp_send_json_success(['message' => __('Collection deleted successfully', 'heirloom-gallery')]);
   }
 
   public static function ajax_get_albums_for_collection_picker() {
-    // Explicit nonce check for WordPress.org compliance
-    $nonce_verified = check_ajax_referer('heirgapr_admin_nonce', 'security', false);
-    if (!$nonce_verified) {
-      wp_send_json_error(['message' => __('Security check failed', 'heirloom-gallery')], 403);
-    }
-    
     $verify = HEIRGAPR_Auth::verify_ajax_request('heirgapr_get_albums_for_collection_picker');
     if (!$verify['allowed']) {
       wp_send_json_error(['message' => $verify['error']], 403);
     }
+
+    $user_id = get_current_user_id();
     
-    if (!current_user_can('manage_options') && !self::user_can('can_manage_albums')) {
-      wp_send_json_error('Insufficient permissions');
+    // Restricted users cannot manage collections
+    if (HEIRGAPR_Auth::is_user_restricted($user_id)) {
+      wp_send_json_error(['message' => 'Restricted users cannot manage collections'], 403);
     }
 
     $collection_id = isset($_POST['collection_id']) ? intval($_POST['collection_id']) : 0;
     $albums = HEIRGAPR_Database::get_albums_for_collection_picker($collection_id);
     
     wp_send_json_success(['albums' => $albums]);
+  }
+
+  public static function ajax_get_collection_people() {
+    $verify = HEIRGAPR_Auth::verify_ajax_request('heirgapr_get_collection_people');
+    if (!$verify['allowed']) {
+      wp_send_json_error(['message' => $verify['error']], 403);
+    }
+
+    $user_id = get_current_user_id();
+    
+    // Restricted users cannot use this endpoint - they manage people via editPerson instead
+    if (HEIRGAPR_Auth::is_user_restricted($user_id)) {
+      wp_send_json_error(['message' => __('Restricted users cannot access this endpoint', 'heirloom-gallery')], 403);
+    }
+
+    $collection_id = isset($_POST['collection_id']) ? intval($_POST['collection_id']) : 0;
+    if (!$collection_id) {
+      wp_send_json_error(['message' => __('Collection ID required', 'heirloom-gallery')], 400);
+    }
+
+    if (!HEIRGAPR_Database::get_collection($collection_id)) {
+      wp_send_json_error(['message' => __('Collection not found', 'heirloom-gallery')], 404);
+    }
+
+    global $wpdb;
+    $table = $wpdb->prefix . 'heirloom_collection_people';
+    
+    // Get person IDs for this collection
+    $person_ids = $wpdb->get_col($wpdb->prepare(
+      "SELECT person_id FROM $table WHERE collection_id = %d ORDER BY person_id",
+      $collection_id
+    ));
+    
+    wp_send_json_success(['person_ids' => array_map('intval', (array)$person_ids)]);
+  }
+
+  public static function ajax_update_collection_people() {
+    $verify = HEIRGAPR_Auth::verify_ajax_request('heirgapr_update_collection_people');
+    if (!$verify['allowed']) {
+      wp_send_json_error(['message' => $verify['error']], 403);
+    }
+
+    $user_id = get_current_user_id();
+    
+    // Restricted users cannot use this endpoint - they manage people via editPerson instead
+    if (HEIRGAPR_Auth::is_user_restricted($user_id)) {
+      wp_send_json_error(['message' => __('Restricted users cannot access this endpoint', 'heirloom-gallery')], 403);
+    }
+
+    $collection_id = isset($_POST['collection_id']) ? intval($_POST['collection_id']) : 0;
+    $person_ids_raw = isset($_POST['person_ids']) ? (array)wp_unslash($_POST['person_ids']) : [];
+    
+    // Filter out __EMPTY__ marker and convert to integers
+    $person_ids = array_filter(array_map(function($id) {
+      return $id !== '__EMPTY__' ? intval($id) : false;
+    }, $person_ids_raw), function($id) {
+      return $id !== false && $id > 0;
+    });
+    $person_ids = array_values($person_ids); // Re-index array
+
+    if (!$collection_id) {
+      wp_send_json_error(['message' => __('Collection ID required', 'heirloom-gallery')], 400);
+    }
+
+    if (!HEIRGAPR_Database::get_collection($collection_id)) {
+      wp_send_json_error(['message' => __('Collection not found', 'heirloom-gallery')], 404);
+    }
+
+    global $wpdb;
+    $table = $wpdb->prefix . 'heirloom_collection_people';
+    
+    // Delete all existing entries for this collection
+    $wpdb->delete($table, ['collection_id' => $collection_id], ['%d']);
+    
+    // Insert new entries
+    if (!empty($person_ids)) {
+      foreach ($person_ids as $person_id) {
+        // Verify person exists
+        if (!get_post($person_id)) {
+          /* translators: %d is a person ID number */
+          wp_send_json_error(['message' => sprintf(__('Person %d not found', 'heirloom-gallery'), $person_id)], 404);
+        }
+        
+        $wpdb->insert(
+          $table,
+          ['collection_id' => $collection_id, 'person_id' => $person_id],
+          ['%d', '%d']
+        );
+      }
+    }
+    
+    wp_send_json_success([
+      'message' => __('Collection people updated successfully', 'heirloom-gallery'),
+      'person_ids' => $person_ids,
+    ]);
   }
 
   private static function get_image_custom_fields($post_id) {
@@ -6075,5 +7325,241 @@ $orig_path = get_post_meta($image_id, HEIRGAPR_Core::META_O, true);
       'html' => '<div class="heirloom-metadata"></div>',
       'message' => __('Metadata section rendered', 'heirloom-gallery')
     ]);
+  }
+
+  // ========== USER RESTRICTIONS ==========
+
+  /**
+   * Get user's current restrictions and all available collections
+   */
+  public static function ajax_get_user_restrictions() {
+    $verify = HEIRGAPR_Auth::verify_ajax_request('heirgapr_admin_nonce');
+    if (!$verify) {
+      return;
+    }
+
+    $user_id = isset($_POST['user_id']) ? intval($_POST['user_id']) : 0;
+    if (!$user_id) {
+      wp_send_json_error(['message' => __('Invalid user ID', 'heirloom-gallery')], 400);
+      return;
+    }
+
+    // Check if user can be restricted
+    if (!HEIRGAPR_Auth::can_be_restricted($user_id)) {
+      wp_send_json_error(['message' => __('This user role cannot be restricted', 'heirloom-gallery')], 403);
+      return;
+    }
+
+    // Get user data
+    $user = get_userdata($user_id);
+    if (!$user) {
+      wp_send_json_error(['message' => __('User not found', 'heirloom-gallery')], 404);
+      return;
+    }
+
+    // Get current restrictions
+    $current_restrictions = HEIRGAPR_Auth::get_user_restrictions($user_id);
+    
+    // Get blocked status
+    $is_blocked = HEIRGAPR_Auth::is_user_blocked($user_id);
+
+    // Get all collections
+    $collections = get_posts([
+      'post_type' => 'heirloom_collection',
+      'posts_per_page' => -1,
+      'orderby' => 'title',
+      'order' => 'ASC',
+      'post_status' => 'publish'
+    ]);
+
+    $collection_list = [];
+    foreach ($collections as $collection) {
+      $collection_list[] = [
+        'id' => $collection->ID,
+        'name' => $collection->post_title,
+        'is_restricted' => in_array($collection->ID, $current_restrictions)
+      ];
+    }
+
+    // Check which capabilities will be disabled
+    $user_caps = HEIRGAPR_Auth::get_capabilities($user_id);
+    $will_disable_caps = [];
+    if (!empty($user_caps['can_manage_users'])) {
+      $will_disable_caps[] = 'can_manage_users';
+    }
+    if (!empty($user_caps['can_manage_settings'])) {
+      $will_disable_caps[] = 'can_manage_settings';
+    }
+
+    wp_send_json_success([
+      'user' => [
+        'id' => $user->ID,
+        'first_name' => get_user_meta($user->ID, 'first_name', true),
+        'last_name' => get_user_meta($user->ID, 'last_name', true),
+        'email' => $user->user_email,
+        'role' => HEIRGAPR_Auth::get_user_role($user->ID),
+        'is_blocked' => $is_blocked
+      ],
+      'collections' => $collection_list,
+      'current_restrictions' => $current_restrictions,
+      'will_disable_caps' => $will_disable_caps
+    ]);
+  }
+
+  /**
+   * Save user restrictions
+   */
+  public static function ajax_set_user_restrictions() {
+    $verify = HEIRGAPR_Auth::verify_ajax_request('heirgapr_admin_nonce');
+    if (!$verify) {
+      return;
+    }
+
+    $user_id = isset($_POST['user_id']) ? intval($_POST['user_id']) : 0;
+    $collection_ids = isset($_POST['collection_ids']) ? $_POST['collection_ids'] : [];
+
+    if (!$user_id) {
+      wp_send_json_error(['message' => __('Invalid user ID', 'heirloom-gallery')], 400);
+      return;
+    }
+
+    // Ensure collection_ids is an array and contains only integers
+    if (!is_array($collection_ids)) {
+      $collection_ids = [];
+    }
+    $collection_ids = array_map('intval', array_filter($collection_ids));
+
+    // Set restrictions (handles validation and capability disabling)
+    $result = HEIRGAPR_Auth::set_user_restrictions($user_id, $collection_ids);
+
+    if (!$result['success']) {
+      wp_send_json_error(['message' => $result['message']], 400);
+      return;
+    }
+
+    // Log the action
+    HEIRGAPR_Logger::log('[HEIRGAPR_AJAX::ajax_set_user_restrictions] User ' . get_current_user_id() . ' set restrictions for user ' . $user_id . ' to collections: ' . implode(', ', $collection_ids));
+
+    wp_send_json_success([
+      'message' => $result['message'],
+      'disabled_caps' => $result['disabled_caps']
+    ]);
+  }
+
+  // ========================================
+  // UPLOAD DESTINATION SELECTOR
+  // ========================================
+
+  /**
+   * AJAX: Get default upload destination for current user
+   * 
+   * Returns default collection_id and album_id based on user restrictions
+   * Unrestricted: null collection, null album (uploads to main pile)
+   * Restricted: first allowed collection, its uploads album
+   */
+  public static function ajax_get_upload_destination_defaults() {
+    check_ajax_referer('heirgapr_admin_nonce', 'security');
+
+    $user_id = get_current_user_id();
+    if (!$user_id) {
+      wp_send_json_error(['message' => 'Not authenticated'], 401);
+      return;
+    }
+
+    $is_restricted = HEIRGAPR_Auth::is_user_restricted($user_id);
+    $default_collection_id = null;
+    $default_album_id = null;
+
+    if ($is_restricted) {
+      // Get first allowed collection alphabetically
+      $default_collection_id = HEIRGAPR_Auth::get_user_default_collection($user_id);
+      
+      if ($default_collection_id) {
+        // Get that collection's unorganized album
+        $unorganized_album = HEIRGAPR_Database::get_unorganized_album($default_collection_id);
+        if ($unorganized_album) {
+          $default_album_id = $unorganized_album->ID;
+        }
+      }
+    }
+
+    wp_send_json_success([
+      'collection_id' => $default_collection_id,
+      'album_id' => $default_album_id,
+      'is_restricted' => $is_restricted,
+    ]);
+  }
+
+  /**
+   * AJAX: Get collections available for upload
+   * 
+   * For unrestricted users: returns all collections
+   * For restricted users: returns only their allowed collections
+   * 
+   * Response: [{id, name, uploadAlbumId}, ...]
+   */
+  public static function ajax_get_upload_collections() {
+    check_ajax_referer('heirgapr_admin_nonce', 'security');
+
+    $user_id = get_current_user_id();
+    if (!$user_id) {
+      wp_send_json_error(['message' => 'Not authenticated'], 401);
+      return;
+    }
+
+    // Get all collections
+    $all_collections = HEIRGAPR_Database::get_collections();
+    
+    // Filter by user access
+    $collections = [];
+    foreach ($all_collections as $col) {
+      if (HEIRGAPR_Auth::user_can_access_collection($user_id, $col->ID)) {
+        // Get the unorganized album for this collection
+        $unorganized_album = HEIRGAPR_Database::get_unorganized_album($col->ID);
+        
+        $collections[] = [
+          'id' => $col->ID,
+          'name' => $col->name,
+          'uploadAlbumId' => $unorganized_album ? $unorganized_album->ID : null,
+        ];
+      }
+    }
+
+    wp_send_json_success(['collections' => $collections]);
+  }
+
+  /**
+   * AJAX: Get albums for a collection
+   * 
+   * Validates user can access this collection before returning albums
+   * 
+   * Parameters: collection_id (required)
+   * Response: [{id, name, is_unorganized}, ...]
+   */
+  public static function ajax_get_upload_albums() {
+    check_ajax_referer('heirgapr_admin_nonce', 'security');
+
+    $user_id = get_current_user_id();
+    if (!$user_id) {
+      wp_send_json_error(['message' => 'Not authenticated'], 401);
+      return;
+    }
+
+    $collection_id = isset($_POST['collection_id']) ? intval(wp_unslash($_POST['collection_id'])) : 0;
+    if ($collection_id <= 0) {
+      wp_send_json_error(['message' => 'Invalid collection ID'], 400);
+      return;
+    }
+
+    // Verify user can access this collection
+    if (!HEIRGAPR_Auth::user_can_access_collection($user_id, $collection_id)) {
+      wp_send_json_error(['message' => 'Access denied to this collection'], 403);
+      return;
+    }
+
+    // Get albums for this collection
+    $albums = HEIRGAPR_Database::get_albums_for_upload($collection_id);
+
+    wp_send_json_success(['albums' => $albums]);
   }
 }

@@ -169,10 +169,6 @@ class HEIRGAPR_Dashboard {
           text-transform: uppercase;
           margin-top: 5px;
         }
-        #heirgapr-processing-progress {
-          display: none;
-          margin-top: 20px;
-        }
         .heirgapr-progress-bar {
           width: 100%;
           height: 40px;
@@ -573,105 +569,138 @@ class HEIRGAPR_Dashboard {
           <div class="heirgapr-admin-card">
             <h2><?php esc_html_e('Add Photos', 'heirloom-gallery'); ?></h2>
             
-            <!-- Unified File Intake -->
-            <div id="heirgapr-intake-section" class="heirgapr-intake-section">
-              <h3><?php esc_html_e('📁 Drag & Drop Your Photos', 'heirloom-gallery'); ?></h3>
-              
-              <div id="heirgapr-dropzone" class="heirgapr-dropzone">
-                <div class="heirgapr-dropzone-content">
-                  <span class="heirgapr-dropzone-header">📸</span>
-                  <p class="heirgapr-dropzone-title"><?php esc_html_e('Drag photos here or click to browse', 'heirloom-gallery'); ?></p>
-                  <p class="heirgapr-dropzone-subtitle"><span id="heirgapr-upload-limits"><?php esc_html_e('Supports: JPG, PNG, WebP, GIF • Multiple files • Up to 32MB per file', 'heirloom-gallery'); ?></span></p>
-                  <p class="heirgapr-dropzone-subtitle"><span id="heirgapr-upload-batch-limits"><?php esc_html_e('You can upload up to unlimited images per batch', 'heirloom-gallery'); ?></span></p>
-                  <p class="heirgapr-dropzone-help-text">
-                    <strong><?php esc_html_e('⚠️ HEIC/HEIF Not Supported:', 'heirloom-gallery'); ?></strong> <?php esc_html_e('If your photos are in HEIC or HEIF format (common on iPhones), please convert them first. See "HEIC Conversion Options" below for easy conversion methods.', 'heirloom-gallery'); ?>
-                  </p>
+            <!-- STEP 1: Choose Destination & Files -->
+            <div id="heirgapr-upload-step-1" class="heirgapr-upload-step heirgapr-is-visible">
+              <!-- Upload Destination Selector -->
+              <div id="heirgapr-upload-destination" class="heirgapr-upload-destination">
+                <!-- Contextual blurb -->
+                <div id="heirgapr-destination-blurb" class="heirgapr-destination-blurb"></div>
+                
+                <div class="heirgapr-destination-row">
+                  <div class="heirgapr-destination-group">
+                    <label for="heirgapr-destination-collection">Collection:</label>
+                    <select id="heirgapr-destination-collection" class="heirgapr-destination-select">
+                      <option value="">Loading...</option>
+                    </select>
+                  </div>
+                  <div class="heirgapr-destination-group">
+                    <label for="heirgapr-destination-album">Album:</label>
+                    <select id="heirgapr-destination-album" class="heirgapr-destination-select">
+                      <option value="">Loading...</option>
+                    </select>
+                  </div>
                 </div>
               </div>
-
-              <input type="file" id="heirgapr-file-input" class="heirgapr-file-input" multiple accept="image/jpeg,image/jpg,image/png,image/webp,image/gif,image/heic,image/heif" />
-
-              <!-- File Queue Summary (Collapsible) -->
-              <div id="heirgapr-upload-queue" class="heirgapr-upload-queue-container">
-                <div id="heirgapr-queue-summary" class="heirgapr-queue-summary">
-                  <span class="heirgapr-queue-summary-text">
-                    📦 <span id="heirgapr-queue-count">0</span> file<span id="heirgapr-queue-plural">s</span> ready
-                  </span>
-                  <span id="heirgapr-queue-toggle" class="heirgapr-queue-toggle">▼</span>
-                </div>
+              
+              <!-- Unified File Intake -->
+              <div id="heirgapr-intake-section" class="heirgapr-intake-section">
+                <h3><?php esc_html_e('📁 Drag & Drop Your Photos', 'heirloom-gallery'); ?></h3>
                 
-                <div id="heirgapr-upload-list-wrapper" class="heirgapr-upload-list-wrapper">
-                  <div id="heirgapr-upload-list" class="heirgapr-upload-list"></div>
+                <div id="heirgapr-dropzone" class="heirgapr-dropzone">
+                  <div class="heirgapr-dropzone-content">
+                    <span class="heirgapr-dropzone-header">📸</span>
+                    <p class="heirgapr-dropzone-title"><?php esc_html_e('Drag photos here or click to browse', 'heirloom-gallery'); ?></p>
+                    <p class="heirgapr-dropzone-subtitle"><span id="heirgapr-upload-limits"><?php esc_html_e('Supports: JPG, PNG, WebP, GIF, HEIC • Multiple files • Subject to server limits', 'heirloom-gallery'); ?></span></p>
+                    <p class="heirgapr-dropzone-subtitle"><span id="heirgapr-upload-batch-limits"><?php esc_html_e('You can upload up to unlimited images per batch', 'heirloom-gallery'); ?></span></p>
+                    <p class="heirgapr-dropzone-help-text">
+                      <strong><?php esc_html_e('✓ iPhone Photos (HEIC):', 'heirloom-gallery'); ?></strong> <?php esc_html_e('Supported! Safari browsers auto-convert to JPEG. Chrome/Firefox/Edge require WordPress 7.1+ for server-side processing.', 'heirloom-gallery'); ?>
+                    </p>
+                  </div>
                 </div>
 
-                <div class="heirgapr-upload-actions">
-                  <button id="heirgapr-upload-start" class="btn btn-primary" type="button"><?php esc_html_e('➜ Process Files', 'heirloom-gallery'); ?></button>
-                  <button id="heirgapr-upload-clear" class="btn btn-outline-secondary" type="button"><?php esc_html_e('Clear', 'heirloom-gallery'); ?></button>
+                <input type="file" id="heirgapr-file-input" class="heirgapr-file-input" multiple accept="image/jpeg,image/jpg,image/png,image/webp,image/gif,image/heic,image/heif" />
+
+                <!-- File Queue Summary (Collapsible) -->
+                <div id="heirgapr-upload-queue" class="heirgapr-upload-queue-container heirgapr-hidden">
+                  <div id="heirgapr-queue-summary" class="heirgapr-queue-summary">
+                    <span class="heirgapr-queue-summary-text">
+                      📦 <span id="heirgapr-queue-count">0</span> file<span id="heirgapr-queue-plural">s</span> ready
+                    </span>
+                    <span id="heirgapr-queue-toggle" class="heirgapr-queue-toggle">▼</span>
+                  </div>
+                  
+                  <div id="heirgapr-upload-list-wrapper" class="heirgapr-upload-list-wrapper">
+                    <div id="heirgapr-upload-list" class="heirgapr-upload-list"></div>
+                  </div>
+
+                  <div class="heirgapr-upload-actions">
+                    <button id="heirgapr-upload-start" class="btn btn-primary" type="button"><?php esc_html_e('➜ Process Files', 'heirloom-gallery'); ?></button>
+                    <button id="heirgapr-upload-clear" class="btn btn-outline-secondary" type="button"><?php esc_html_e('Clear', 'heirloom-gallery'); ?></button>
+                  </div>
                 </div>
               </div>
             </div>
 
-            <!-- Unified Processing Progress -->
-            <div id="heirgapr-processing-progress" class="heirgapr-processing-progress">
-              <h3><?php esc_html_e('Processing Files', 'heirloom-gallery'); ?></h3>
-              <div class="heirgapr-progress-bar">
-                <div class="heirgapr-progress-fill" id="heirgapr-progress-fill">0%</div>
-              </div>
-              <p id="heirgapr-progress-text" class="heirgapr-progress-text"><?php esc_html_e('Starting...', 'heirloom-gallery'); ?></p>
-              
-              <!-- Stats -->
-              <div class="heirgapr-import-stats">
-                <div class="heirgapr-stat">
-                  <span class="heirgapr-stat-value heirgapr-log-success" id="heirgapr-success-count">0</span>
-                  <span class="heirgapr-stat-label"><?php esc_html_e('Imported', 'heirloom-gallery'); ?></span>
+            <!-- STEP 2: Processing & Results -->
+            <div id="heirgapr-upload-step-2" class="heirgapr-upload-step heirgapr-hidden">
+              <!-- Unified Processing Progress -->
+              <div id="heirgapr-processing-progress" class="heirgapr-processing-progress heirgapr-is-visible">
+                <h3><?php esc_html_e('Processing Files', 'heirloom-gallery'); ?></h3>
+                <div class="heirgapr-progress-bar">
+                  <div class="heirgapr-progress-fill" id="heirgapr-progress-fill">0%</div>
                 </div>
-                <div class="heirgapr-stat">
-                  <span class="heirgapr-stat-value heirgapr-log-skip" id="heirgapr-duplicate-count">0</span>
-                  <span class="heirgapr-stat-label"><?php esc_html_e('Duplicates', 'heirloom-gallery'); ?></span>
+                <p id="heirgapr-progress-text" class="heirgapr-progress-text"><?php esc_html_e('Starting...', 'heirloom-gallery'); ?></p>
+                
+                <!-- Stats -->
+                <div class="heirgapr-import-stats">
+                  <div class="heirgapr-stat">
+                    <span class="heirgapr-stat-value heirgapr-log-success" id="heirgapr-success-count">0</span>
+                    <span class="heirgapr-stat-label"><?php esc_html_e('Imported', 'heirloom-gallery'); ?></span>
+                  </div>
+                  <div class="heirgapr-stat">
+                    <span class="heirgapr-stat-value heirgapr-log-error" id="heirgapr-error-count">0</span>
+                    <span class="heirgapr-stat-label"><?php esc_html_e('Errors', 'heirloom-gallery'); ?></span>
+                  </div>
                 </div>
-                <div class="heirgapr-stat">
-                  <span class="heirgapr-stat-value heirgapr-log-error" id="heirgapr-error-count">0</span>
-                  <span class="heirgapr-stat-label"><?php esc_html_e('Errors', 'heirloom-gallery'); ?></span>
-                </div>
-              </div>
 
-              <!-- Details Log (Hidden by default) -->
-              <div id="heirgapr-processing-log">
-                <button type="button" id="heirgapr-toggle-details" class="btn btn-sm btn-outline-secondary"><?php esc_html_e('Show Details', 'heirloom-gallery'); ?></button>
-                <div id="heirgapr-import-log" class="heirgapr-import-log"></div>
+                <!-- Details Log (Hidden by default) -->
+                <div id="heirgapr-processing-log">
+                  <button type="button" id="heirgapr-toggle-details" class="btn btn-sm btn-outline-secondary"><?php esc_html_e('Show Details', 'heirloom-gallery'); ?></button>
+                  <div id="heirgapr-import-log" class="heirgapr-import-log heirgapr-hidden"></div>
+                </div>
+
+                <!-- Upload Again / Done Buttons -->
+                <div class="heirgapr-upload-actions" id="heirgapr-upload-again-section" style="margin-top: 20px;">
+                  <button type="button" id="heirgapr-upload-again" class="btn btn-primary"><?php esc_html_e('↻ Upload Again', 'heirloom-gallery'); ?></button>
+                </div>
               </div>
             </div>
           </div>
           
-          <div class="heirgapr-admin-card heirgapr-alert-warning" id="heic-conversion-options">
-            <h2>HEIC Conversion Options</h2>
-            <p>If your photos are in HEIC/HEIF format, convert them using one of these methods:</p>
-            
-            <div class="heirgapr-conversion-grid">
-              <div class="heirgapr-conversion-box">
-                <h4>🍎 macOS</h4>
-                <p>Use Preview app: Open HEIC file → File → Export → Choose JPG format</p>
-              </div>
+          <div class="heirgapr-admin-card" id="heic-conversion-options">
+            <details>
+              <summary style="cursor: pointer; font-size: 1.1rem; font-weight: 600; margin-bottom: 1rem;">
+                <?php esc_html_e('❓ HEIC Upload Troubleshooting', 'heirloom-gallery'); ?>
+              </summary>
               
-              <div class="heirgapr-conversion-box">
-                <h4>🪟 Windows</h4>
-                <p>Use built-in Photos app or download free converters like ImageMagick or XnConvert</p>
-              </div>
+              <p><?php esc_html_e('If your HEIC conversion failed, try manually converting using one of these methods:', 'heirloom-gallery'); ?></p>
               
-              <div class="heirgapr-conversion-box">
-                <h4>📱 iPhone</h4>
-                <p><strong>iPhone users:</strong> Use <strong>Settings → Camera → Formats → "Most Compatible"</strong> to save new photos as JPG. To convert existing HEIC photos, use your iPhone's Shortcuts app or Files app.</p>
+              <div class="heirgapr-conversion-grid">
+                <div class="heirgapr-conversion-box">
+                  <h4><?php esc_html_e('🍎 macOS', 'heirloom-gallery'); ?></h4>
+                  <p><?php esc_html_e('Use Preview app: Open HEIC file → File → Export → Choose JPG format', 'heirloom-gallery'); ?></p>
+                </div>
+                
+                <div class="heirgapr-conversion-box">
+                  <h4><?php esc_html_e('🪟 Windows', 'heirloom-gallery'); ?></h4>
+                  <p><?php esc_html_e('Use built-in Photos app or download free converters like ImageMagick or XnConvert', 'heirloom-gallery'); ?></p>
+                </div>
+                
+                <div class="heirgapr-conversion-box">
+                  <h4><?php esc_html_e('📱 iPhone', 'heirloom-gallery'); ?></h4>
+                  <p><strong><?php esc_html_e('iPhone users:', 'heirloom-gallery'); ?></strong> <?php esc_html_e('Use Settings → Camera → Formats → "Most Compatible" to save new photos as JPG. To convert existing HEIC photos, use your iPhone\'s Shortcuts app or Files app.', 'heirloom-gallery'); ?></p>
+                </div>
+                
+                <div class="heirgapr-conversion-box">
+                  <h4><?php esc_html_e('🌐 Online Services', 'heirloom-gallery'); ?></h4>
+                  <p><?php esc_html_e('Free web-based converters (Note: Files are processed by third-party services):', 'heirloom-gallery'); ?><br />
+                    <a href="https://heic.online/" target="_blank" rel="noopener noreferrer">BestHEIC</a> • 
+                    <a href="https://www.easyheic.com/" target="_blank" rel="noopener noreferrer">EasyHEICtoJPG</a> • 
+                    <a href="https://heic.app/" target="_blank" rel="noopener noreferrer">HEICdrop</a>
+                  </p>
+                </div>
               </div>
-              
-              <div class="heirgapr-conversion-box">
-                <h4>🌐 Online Services</h4>
-                <p>Free web-based converters (Note: Files are processed by third-party services):<br />
-                  <a href="https://heic.online/" target="_blank" rel="noopener noreferrer">BestHEIC</a> • 
-                  <a href="https://www.easyheic.com/" target="_blank" rel="noopener noreferrer">EasyHEICtoJPG</a> • 
-                  <a href="https://heic.app/" target="_blank" rel="noopener noreferrer">HEICdrop</a>
-                </p>
-              </div>
-            </div>
+            </details>
           </div>
 
         </div><!-- End Upload Tab -->
@@ -683,24 +712,21 @@ class HEIRGAPR_Dashboard {
         ?>
         <div class="tab-pane fade<?php echo esc_attr($first_accessible_section === 'manage' ? ' show active' : ''); ?>" id="manage-panel" role="tabpanel" data-heirloom-pane>
           <div class="heirgapr-admin-card">
-            <h2>Organize Library</h2>
-            <p>Rename or delete albums and people tags, and organize your library</p>
+            <h2><?php esc_html_e('Organize Gallery', 'heirloom-gallery'); ?></h2>
+            <p><?php esc_html_e('Rename or delete albums and people tags, and organize your gallery', 'heirloom-gallery'); ?></p>
             
-            <!-- Collections Section -->
-            <?php
-            $enable_collections = get_option(HEIRGAPR_Core::OPT_ENABLE_COLLECTIONS);
-            if ($enable_collections): 
-            ?>
-            <div class="heirgapr-alert-box heirgapr-alert-info">
-              <div class="heirgapr-manage-header">
-                <h3 class="heirgapr-manage-column-title">📂 Collections</h3>
-                <button id="heirgapr-add-collection-btn" class="btn btn-primary">+ Add Collection</button>
+            <!-- Collections Section (CTA or List) -->
+            <?php if ($can_manage_albums): ?>
+              <div id="heirgapr-collections-cta-area" style="margin-bottom: 24px;">
+                <!-- This will be populated by JavaScript -->
               </div>
-              <p class="heirgapr-manage-desc">Organize albums into collections for easier browsing</p>
-              <div class="heirgapr-manage-list" id="heirgapr-collections-list">
-                <p class="heirgapr-manage-list-loading">Loading collections...</p>
+              
+              <!-- Manage People Button -->
+              <div class="heirgapr-manage-people-btn-wrapper">
+                <button id="heirgapr-manage-collection-people-btn" class="btn btn-secondary">
+                  <?php esc_html_e('Manage People', 'heirloom-gallery'); ?>
+                </button>
               </div>
-            </div>
             <?php endif; ?>
             
             <div class="heirgapr-manage-container">

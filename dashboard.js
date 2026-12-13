@@ -37,6 +37,57 @@
     return text.replace(/[&<>]/g, m => map[m]);
   }
 
+  /**
+   * Normalize PHP array - handles both JavaScript arrays and PHP-serialized objects
+   * @param {*} value - Value to normalize
+   * @param {string} field - Field name for error message
+   * @returns {array} Normalized array
+   */
+  function normalizePhpArray(value, field) {
+    if (Array.isArray(value)) {
+      return value;
+    }
+
+    // PHP serializes filtered arrays with non-sequential keys as JSON objects.
+    if (value && typeof value === 'object') {
+      const keys = Object.keys(value);
+      if (keys.length > 0 && keys.every(key => /^(0|[1-9]\d*)$/.test(key))) {
+        return Object.values(value);
+      }
+    }
+
+    throw new TypeError(`Invalid ${field}: expected an array`);
+  }
+
+  /**
+   * Extract and validate albums from AJAX response
+   * @param {object} response - AJAX response object
+   * @returns {array} Array of valid album objects
+   */
+  function getCollectionPickerAlbums(response) {
+    if (!response?.success) {
+      throw new Error(response?.data?.message || response?.message || 'Failed to load albums');
+    }
+
+    const albums = normalizePhpArray(response.data?.albums, 'collection albums');
+    if (!albums.every(album => album && Number.isSafeInteger(album.id) && album.id > 0 && typeof album.name === 'string')) {
+      throw new TypeError('Invalid album in collection picker response');
+    }
+    return albums;
+  }
+
+  /**
+   * Dispatch a custom event to notify other sections of data changes
+   * This allows the Upload section to refresh when collections/albums change
+   */
+  function dispatchDataChangeEvent(eventName) {
+    const event = new CustomEvent(`heirloom:${eventName}`, {
+      detail: { timestamp: Date.now() },
+      bubbles: true
+    });
+    document.dispatchEvent(event);
+  }
+
   // ========================================
   // ANALYTICS (Pro Only)
   // ========================================
@@ -278,6 +329,12 @@
    * @param {boolean} forceRefresh - If true, bypass cache and regenerate
    */
   function loadAllAnalyticsData(forceRefresh = false) {
+    // Prevent analytics access for restricted users
+    if (heirgaprDashboard && heirgaprDashboard.isUserRestricted) {
+      console.log('Restricted users do not have access to analytics');
+      return;
+    }
+    
     displayAnalyticsLastUpdated(); // Update timestamp display whenever analytics section is accessed
     initializeAnalyticsPageSizeSelects();
     loadAnalyticsData(forceRefresh);
@@ -1442,14 +1499,6 @@
     let usersData = null;
     let listenersAttached = false;
     
-    // Load users on page load
-    loadUsers();
-    if (accessRequestsContainer) loadAccessRequests();
-    
-    addUserBtn.addEventListener('click', () => {
-      showAddUserModal();
-    });
-    
     /**
      * Fetch and render users list from server
      */
@@ -1489,8 +1538,19 @@
       });
     }
     
+    // Expose loadUsers globally so it can be called from other contexts (e.g., gallery.js)
+    window.loadUsers = loadUsers;
+    
+    // Load users on page load
+    loadUsers();
+    if (accessRequestsContainer) loadAccessRequests();
+    
     // Expose globally so modal approval handler can call it
     window.heirgaprLoadUsersData = loadUsers;
+    
+    addUserBtn.addEventListener('click', () => {
+      showAddUserModal();
+    });
     
     /**
      * Render users summary cards and table
@@ -1593,8 +1653,15 @@
       let displayName = formatUserDisplayName(user);
       
       let html = `<tr data-user-id="${user.id}" data-is-current-user="${isCurrentUser}" class="heirgapr-user-row">`;
-      html += `<td class="heirgapr-user-col-name"><div class="heirgapr-user-name" title="${escapeHtml(user.email)}">${escapeHtml(displayName)}`;
-      html += `</div>`;
+      html += `<td class="heirgapr-user-col-name"><div class="heirgapr-user-name" title="${escapeHtml(user.email)}">${escapeHtml(displayName)}</div>`;
+      
+      // Add badge for restrictions or blocks (after user name, below it)
+      if (user.is_blocked) {
+        html += `<div class="heirgapr-user-badge heirgapr-user-badge-blocked">Blocked</div>`;
+      } else if (user.is_restricted) {
+        html += `<div class="heirgapr-user-badge heirgapr-user-badge-restricted">Restricted</div>`;
+      }
+      
       if (isCurrentUser) html += '<span class="heirgapr-user-current-indicator" style="color:green; font-weight:bold;">(you)</span>';
       html += '</td>';
       
@@ -1624,12 +1691,17 @@
       if (!isCurrentUser) {
         html += `<button type="button" class="heirgapr-user-capabilities-btn" data-user-id="${user.id}" title="Edit Capabilities">⚙️</button>`;
         
-        // Block/Unblock button
+        // Restrict button (only for standard/manager roles)
+        if (role === 'standard' || role === 'manager') {
+          html += `<button type="button" class="heirgapr-user-restrict-btn heirgapr-action-btn-sm" data-user-id="${user.id}" title="Manage User Access">Access</button>`;
+        }
+        
+        // Block/Unblock button (hidden for now - use modal instead)
         const isBlocked = user.is_blocked ? true : false;
         const blockButtonClass = isBlocked ? 'heirgapr-user-unblock-btn' : 'heirgapr-user-block-btn';
         const blockButtonText = isBlocked ? 'Unblock' : 'Block';
         const blockButtonTitle = isBlocked ? 'Unblock Gallery Access' : 'Block Gallery Access';
-        html += `<button type="button" class="btn btn-secondary heirgapr-action-btn-sm ${blockButtonClass}" data-user-id="${user.id}" title="${blockButtonTitle}">${blockButtonText}</button>`;
+        html += `<button type="button" class="btn btn-secondary heirgapr-action-btn-sm ${blockButtonClass}" data-user-id="${user.id}" title="${blockButtonTitle}" style="display: none;">${blockButtonText}</button>`;
         
         // Only render delete button if user has delete_users capability
         if (heirgaprDashboard.canDeleteUsers) {
@@ -1712,6 +1784,16 @@
           const userId = e.target.dataset.userId;
           if (userId) {
             openUserCapabilitiesModal(userId);
+          }
+        }
+      });
+
+      // Restrict button (R icon)
+      usersContainer.addEventListener('click', (e) => {
+        if (e.target.classList.contains('heirgapr-user-restrict-btn')) {
+          const userId = e.target.dataset.userId;
+          if (userId) {
+            openUserRestrictionsModal(userId);
           }
         }
       });
@@ -2966,24 +3048,56 @@
      * Load albums and people data
      */
     window.loadAlbumsPeople = function() {
+      // Fetch albums and people
       ajax('heirgapr_get_albums_people')
-        .then(data => {
-          if (data.success) {
-            if (albumsList) renderAlbums(data.data.albums);
-            if (peopleList) renderPeople(data.data.people);
-          } else {
-            if (albumsList) albumsList.innerHTML = '<p style="color:#ef4444;">Error loading albums</p>';
-            if (peopleList) peopleList.innerHTML = '<p style="color:#ef4444;">Error loading people</p>';
+      .then(albumsPeopleData => {
+        if (albumsPeopleData.success) {
+          // Convert albums object to array if needed (PHP serializes filtered arrays as objects)
+          const albums = Array.isArray(albumsPeopleData.data.albums) ? albumsPeopleData.data.albums : Object.values(albumsPeopleData.data.albums || {});
+          const people = Array.isArray(albumsPeopleData.data.people) ? albumsPeopleData.data.people : Object.values(albumsPeopleData.data.people || {});
+          if (albumsList) renderAlbums(albums);
+          if (peopleList) renderPeople(people);
+          
+          // Show "Manage People in Collections" button only if:
+          // 1. At least one person exists AND
+          // 2. User is NOT restricted (admins/managers only)
+          const manageBtn = document.getElementById('heirgapr-manage-collection-people-btn');
+          if (manageBtn) {
+            const isRestricted = typeof heirgaprDashboard !== 'undefined' && heirgaprDashboard.isUserRestricted;
+            manageBtn.style.display = (people.length > 0 && !isRestricted) ? 'block' : 'none';
           }
-        })
-        .catch(() => {
-          if (albumsList) albumsList.innerHTML = '<p style="color:#ef4444;">Network error</p>';
-          if (peopleList) peopleList.innerHTML = '<p style="color:#ef4444;">Network error</p>';
+        } else {
+          if (albumsList) albumsList.innerHTML = '<p style="color:#ef4444;">Error loading albums</p>';
+          if (peopleList) peopleList.innerHTML = '<p style="color:#ef4444;">Error loading people</p>';
+          
+          // Hide button on error
+          const manageBtn = document.getElementById('heirgapr-manage-collection-people-btn');
+          if (manageBtn) {
+            manageBtn.style.display = 'none';
+          }
+        }
+      })
+      .catch(() => {
+        if (albumsList) albumsList.innerHTML = '<p style="color:#ef4444;">Network error</p>';
+        if (peopleList) peopleList.innerHTML = '<p style="color:#ef4444;">Network error</p>';
+        
+        // Hide button on error
+          const manageBtn = document.getElementById('heirgapr-manage-collection-people-btn');
+          if (manageBtn) {
+            manageBtn.style.display = 'none';
+          }
         });
     };
     
     // NOW call it after defining it
     window.loadAlbumsPeople();
+    
+    // Listen for upload completion and refresh album counts
+    document.addEventListener('heirloom:imagesUploaded', (e) => {
+      if (typeof window.loadAlbumsPeople === 'function') {
+        window.loadAlbumsPeople();
+      }
+    });
     
     const infoTab = document.getElementById('info-tab');
     if (infoTab) {
@@ -3038,6 +3152,11 @@
       addAlbumBtn.addEventListener('click', () => window.addAlbum());
     }
     
+    const manageCollectionPeopleBtn = document.getElementById('heirgapr-manage-collection-people-btn');
+    if (manageCollectionPeopleBtn) {
+      manageCollectionPeopleBtn.addEventListener('click', () => window.manageCollectionPeople());
+    }
+    
     
     function renderAlbumsAndPeople(albums, people) {
       if (albumsList) renderAlbums(albums);
@@ -3061,6 +3180,9 @@
           coverHtml = `<div class="heirgapr-album-cover"><span>No Cover</span></div>`;
         }
         
+        // Check if this is a collection uploads album
+        const isCollectionUploads = album.is_collection_uploads;
+        
         return `
           <div class="heirgapr-list-item" data-album-id="${album.id}">
             ${coverHtml}
@@ -3070,8 +3192,8 @@
             </div>
             <div class="heirgapr-list-item-actions">
               ${album.count > 0 && heirgaprDashboard.userCapabilities?.can_manage_albums === '1' ? `<button class="heirgapr-share-album-btn heirgapr-icon-btn" data-album-id="${album.id}" data-album-name="${album.name}" title="Share this album">↗️</button>` : ''}
-              <button class="heirgapr-edit-album-btn heirgapr-icon-btn" data-album-id="${album.id}" data-album-name="${album.name}">✏️</button>
-              <button class="heirgapr-delete-album-btn heirgapr-icon-btn" data-album-id="${album.id}" data-album-name="${album.name}" data-album-count="${album.count}">🗑️</button>
+              <button class="heirgapr-edit-album-btn heirgapr-icon-btn" data-album-id="${album.id}" data-album-name="${album.name}" ${isCollectionUploads ? 'disabled title="Cannot edit default collection album"' : ''}>✏️</button>
+              <button class="heirgapr-delete-album-btn heirgapr-icon-btn" data-album-id="${album.id}" data-album-name="${album.name}" data-album-count="${album.count}" ${isCollectionUploads ? 'disabled title="Cannot delete default collection album"' : ''}>🗑️</button>
             </div>
           </div>
         `;
@@ -3222,13 +3344,23 @@
         </div>
         ` : ''}
         
-        <!-- Album Name -->
+        <!-- Album Name (Required) -->
         <div class="heirgapr-edit-album-form-section">
           <label>Album Name <span style="color:#ef4444;">*</span></label>
           <input type="text" id="heirgapr-album-name-input" value="${albumData.name}" placeholder="Album name" />
         </div>
         
-        <!-- Album Description -->
+        <!-- Collections (Restricted managers creating new album) - Required for restricted users -->
+        ${!isEditMode && heirgaprDashboard.isUserRestricted ? `
+        <div class="heirgapr-edit-album-form-section">
+          <label>Add to Collections <span style="color:#ef4444;">*</span> <span class="heirgapr-hint-icon" title="Select at least one collection" data-tooltip="Select at least one collection" aria-label="Select at least one collection">?</span></label>
+          <div id="heirgapr-album-collections-select" style="display: flex; flex-direction: column; gap: 8px;">
+            <!-- Will be populated by JavaScript -->
+          </div>
+        </div>
+        ` : ''}
+        
+        <!-- Album Description (Optional) -->
         <div class="heirgapr-edit-album-form-section">
           <label>Description</label>
           <textarea id="heirgapr-album-description-input" placeholder="Album description...">${albumData.description}</textarea>
@@ -3309,6 +3441,23 @@
       
       const newDescription = descInput.value.trim();
       
+      // Validate collections for restricted managers creating new album
+      let selectedCollections = [];
+      if (!isEditMode && heirgaprDashboard.isUserRestricted) {
+        const collectionCheckboxes = document.querySelectorAll('input[name="heirgapr-album-collection"]:checked');
+        selectedCollections = Array.from(collectionCheckboxes).map(cb => parseInt(cb.value));
+        
+        if (selectedCollections.length === 0) {
+          const error = 'You must select at least one collection';
+          if (errorDiv) {
+            errorDiv.textContent = error;
+            errorDiv.style.display = 'block';
+            errorDiv.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+          return false;
+        }
+      }
+      
       if (isEditMode) {
         // Edit mode: send update request
         ajax('heirgapr_edit_album', {
@@ -3323,6 +3472,7 @@
           }
           if (data.success) {
             window.loadAlbumsPeople();
+            dispatchDataChangeEvent('albumUpdated');
             showToast(heirgaprDashboard.i18n.albumUpdated, {type: 'success'});
             return true; // Close modal
           } else {
@@ -3365,7 +3515,11 @@
         
         showToast(heirgaprDashboard.i18n.creating, {type: 'info'});
         
-        ajax('heirgapr_add_album', { album_name: newName })
+        ajax('heirgapr_add_album', { 
+          album_name: newName,
+          description: newDescription,
+          collections: selectedCollections
+        })
         .then(data => {
           if (handleAjaxError(data)) {
             if (newItem) newItem.remove();
@@ -3388,6 +3542,7 @@
               window.loadAlbumsPeople();
             }
             
+            dispatchDataChangeEvent('albumAdded');
             showToast(heirgaprDashboard.i18n.albumCreated, {type: 'success'});
             return true; // Close modal
           } else {
@@ -3408,6 +3563,47 @@
     
     // Attach event handlers after modal is created
     setTimeout(() => {
+      // Populate collections for restricted managers
+      if (!isEditMode && heirgaprDashboard.isUserRestricted) {
+        const collectionsSelect = document.getElementById('heirgapr-album-collections-select');
+        if (collectionsSelect) {
+          // Fetch collection details for display
+          ajax('heirgapr_get_collections', {})
+            .then(data => {
+              if (!data.success) {
+                console.error('Failed to fetch collections:', data);
+                collectionsSelect.innerHTML = '<p style="color: #c33;">Error loading collections</p>';
+                return;
+              }
+              
+              const collections = data.data.collections || [];
+              
+              // Only show collections the user has access to
+              const userCollectionIds = heirgaprDashboard.userCollections ? 
+                heirgaprDashboard.userCollections.map(c => parseInt(c)) : [];
+              
+              const userAccessibleCollections = collections.filter(c => userCollectionIds.includes(c.ID));
+              
+              if (userAccessibleCollections.length === 0) {
+                collectionsSelect.innerHTML = '<p style="color: #c33;">No collections available</p>';
+                return;
+              }
+              
+              // Create checkboxes for each collection
+              collectionsSelect.innerHTML = userAccessibleCollections.map(collection => `
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <input type="checkbox" name="heirgapr-album-collection" value="${collection.ID}" id="collection-${collection.ID}" ${userAccessibleCollections.length === 1 ? 'checked disabled' : ''} />
+                  <label for="collection-${collection.ID}" style="margin: 0; cursor: ${userAccessibleCollections.length === 1 ? 'default' : 'pointer'};">${escapeHtml(collection.name)}</label>
+                </div>
+              `).join('');
+            })
+            .catch(err => {
+              console.error('Error loading collections:', err);
+              collectionsSelect.innerHTML = '<p style="color: #c33;">Error loading collections</p>';
+            });
+        }
+      }
+      
       const coverDisplay = document.getElementById('heirgapr-album-cover-display');
       if (coverDisplay) {
         coverDisplay.addEventListener('click', () => {
@@ -3777,6 +3973,12 @@
             window.loadAlbumsPeople();
           }
           
+          // Reload collections to update album counts
+          if (typeof window.loadCollections === 'function') {
+            window.loadCollections();
+          }
+          
+          dispatchDataChangeEvent('albumDeleted');
           showToast(heirgaprDashboard.i18n.albumDeleted, 'success');
         } else {
           // Restore on error
@@ -3853,6 +4055,17 @@
             <label class="heirgapr-form-label">Bio/Information</label>
             <textarea id="heirgapr-edit-bio" class="heirgapr-form-textarea" placeholder="Add biographical information...">${personData.bio}</textarea>
           </div>
+          
+          <!-- Collections (Restricted Users Only) -->
+          ${(typeof heirgaprDashboard !== 'undefined' && heirgaprDashboard.isUserRestricted) ? `
+          <div class="heirgapr-person-form-section">
+            <label class="heirgapr-form-label">Collections</label>
+            <small style="color: #999; display: block; margin-bottom: 8px;">Select which of your collections this person belongs to</small>
+            <div id="heirgapr-edit-person-collections" style="display: flex; flex-direction: column; gap: 8px;">
+              <!-- Will be populated by JavaScript -->
+            </div>
+          </div>
+          ` : ''}
         </form>
       `;
       
@@ -3938,13 +4151,24 @@
         const birthDate = document.getElementById('heirgapr-edit-birth-date').value;
         const bio = document.getElementById('heirgapr-edit-bio').value.trim();
         
+        // For restricted users, also collect selected collections
+        let selectedCollections = [];
+        const isRestricted = typeof heirgaprDashboard !== 'undefined' && heirgaprDashboard.isUserRestricted;
+        if (isRestricted) {
+          const collectionsContainer = document.getElementById('heirgapr-edit-person-collections');
+          if (collectionsContainer) {
+            selectedCollections = Array.from(collectionsContainer.querySelectorAll('input[type="checkbox"]:checked')).map(cb => parseInt(cb.dataset.collectionId));
+          }
+        }
+        
         ajax('heirgapr_edit_person', {
           person_id: id,
           display_name: displayName,
           first_name: firstName,
           last_name: lastName,
           birth_date: birthDate,
-          bio: bio
+          bio: bio,
+          collection_ids: selectedCollections
         })
         .then(data => {
           if (handleAjaxError(data)) {
@@ -4020,6 +4244,37 @@
           });
         }
         
+        // Populate collections for restricted users
+        const isRestricted = typeof heirgaprDashboard !== 'undefined' && heirgaprDashboard.isUserRestricted;
+        if (isRestricted) {
+          const collectionsContainer = document.getElementById('heirgapr-edit-person-collections');
+          if (collectionsContainer) {
+            // Fetch the user's accessible collections and the person's current collection memberships
+            ajax('heirgapr_get_person_collections', { person_id: id })
+              .then(data => {
+                if (handleAjaxError(data)) return;
+                
+                const personCollectionIds = data.data?.collection_ids || [];
+                const userCollections = (heirgaprDashboard.userCollections || []).map(c => parseInt(c));
+                
+                // Render checkboxes for each user collection
+                collectionsContainer.innerHTML = userCollections.map(collectionId => {
+                  // Find collection name from the accessible collections
+                  const checked = personCollectionIds.includes(collectionId) ? 'checked' : '';
+                  return `
+                    <label class="heirgapr-checkbox-label">
+                      <input type="checkbox" data-collection-id="${collectionId}" ${checked} />
+                      <span>Collection ${collectionId}</span>
+                    </label>
+                  `;
+                }).join('');
+              })
+              .catch(err => {
+                collectionsContainer.innerHTML = '<p style="color:#ef4444;">Error loading collections</p>';
+              });
+          }
+        }
+        
         const input = document.getElementById('heirgapr-edit-display-name');
         if (input) {
           input.focus();
@@ -4037,6 +4292,8 @@
    * Show add person modal
    */
   window.addPerson = function() {
+    const isRestricted = typeof heirgaprDashboard !== 'undefined' && heirgaprDashboard.isUserRestricted;
+    
     const body = `
       <form id="heirgapr-add-person-form" class="heirgapr-person-form">
         <!-- Error Message -->
@@ -4067,6 +4324,20 @@
           <label class="heirgapr-form-label">Bio/Information</label>
           <textarea id="heirgapr-add-bio" class="heirgapr-form-textarea" placeholder="Add biographical information..."></textarea>
         </div>
+        
+        ${!isRestricted ? `
+        <div class="heirgapr-person-form-section">
+          <label class="heirgapr-checkbox-label">
+            <input id="heirgapr-add-to-all-collections" type="checkbox" checked />
+            <span>Add to all existing collections</span>
+          </label>
+          <small style="color: #999; display: block; margin-top: 6px;">If unchecked, you can assign this person to collections later in "Manage People"</small>
+        </div>
+        ` : `
+        <div style="padding: 10px; background: #f0f0f0; border-radius: 4px; font-size: 13px; color: #666;">
+          This person will be automatically added to all of your collections.
+        </div>
+        `}
       </form>
     `;
     
@@ -4147,12 +4418,23 @@
       const birthDate = document.getElementById('heirgapr-add-birth-date').value;
       const bio = document.getElementById('heirgapr-add-bio').value.trim();
       
+      // For restricted users, automatically use their collection IDs
+      // For unrestricted users, use the checkbox value
+      let collectionIds = [];
+      if (isRestricted) {
+        collectionIds = (heirgaprDashboard.userCollections || []).map(c => parseInt(c));
+      } else {
+        const addToAllCollections = document.getElementById('heirgapr-add-to-all-collections')?.checked || false;
+        collectionIds = addToAllCollections ? 'all' : [];
+      }
+      
       ajax('heirgapr_add_person', {
         display_name: displayName,
         first_name: firstName,
         last_name: lastName,
         birth_date: birthDate,
-        bio: bio
+        bio: bio,
+        collection_ids: collectionIds
       })
       .then(data => {
         if (handleAjaxError(data)) {
@@ -4271,6 +4553,198 @@
       });
     });
   };
+  
+  /**
+   * Open "Manage Collection People" modal
+   * Shows all collections with toggle for "All People" or "Custom"
+   */
+  window.manageCollectionPeople = function() {
+    // Fetch all collections
+    ajax('heirgapr_get_collections', {})
+      .then(collectionsData => {
+        if (handleAjaxError(collectionsData)) {
+          showToast('Error loading collections', 'error');
+          return;
+        }
+        
+        const collections = collectionsData.data?.collections || [];
+        
+        if (collections.length === 0) {
+          const body = `<p style="color: #ef4444; font-size: 16px; padding: 12px;">There must be at least one collection in the system to Manage People</p>`;
+          showModal('Manage People in Collections', body);
+          return;
+        }
+        
+        // Show modal immediately with loading state for counts
+        _renderManageCollectionPeopleModal(collections);
+        
+        // Fetch people counts in background and update table
+        collections.forEach(col => {
+          const collectionId = parseInt(col.id || col.ID);
+          ajax('heirgapr_get_collection_people', { collection_id: collectionId })
+            .then(data => {
+              if (handleAjaxError(data)) return;
+              
+              const peopleCount = (data.data?.person_ids || []).length;
+              
+              // Update by finding the row with matching data attribute
+              const row = document.querySelector(`tr[data-collection-id="${collectionId}"]`);
+              if (row) {
+                const countCell = row.querySelector('.heirgapr-people-count');
+                if (countCell) {
+                  countCell.textContent = peopleCount;
+                }
+              }
+            })
+            .catch(err => {
+              // Error loading count, keep loader
+            });
+        });
+      })
+      .catch(err => {
+        showToast('Error loading collections', 'error');
+      });
+  };
+  
+  function _renderManageCollectionPeopleModal(collections) {
+    const title = 'Manage People in Collections';
+    
+    const body = `
+      <div class="heirgapr-manage-collection-people-table">
+        <table>
+          <thead>
+            <tr>
+              <th>Collection</th>
+              <th style="width: 100px;"># People</th>
+              <th style="width: 80px;"></th>
+            </tr>
+          </thead>
+          <tbody>
+            ${collections.map((col, idx) => {
+              return `
+              <tr data-collection-id="${col.id || col.ID}">
+                <td>${escapeHtml(col.name)}</td>
+                <td class="heirgapr-people-count">
+                  <span style="display: inline-block; width: 16px; height: 16px; border: 2px solid #ddd; border-top-color: #0073aa; border-radius: 50%; animation: spin 0.6s linear infinite;" title="Loading..."></span>
+                  <style>@keyframes spin { to { transform: rotate(360deg); } }</style>
+                </td>
+                <td>
+                  <button class="heirgapr-edit-collection-btn" data-collection-id="${col.id || col.ID}" data-collection-name="${escapeHtml(col.name)}">Edit</button>
+                </td>
+              </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+    
+    const modal = showModal(title, body, () => true, 'Close');
+    
+    // After modal is rendered, attach event listeners to Edit buttons
+    setTimeout(() => {
+      document.querySelectorAll('.heirgapr-edit-collection-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          const collectionId = parseInt(btn.dataset.collectionId);
+          const collectionName = btn.dataset.collectionName;
+          
+          window.editCollectionPeople(collectionId, collectionName, (updatedCount) => {
+            // Update the count in the main modal's table (works even if modal is behind another)
+            const row = document.querySelector(`tr[data-collection-id="${collectionId}"]`);
+            if (row) {
+              const countCell = row.querySelector('.heirgapr-people-count');
+              if (countCell && updatedCount !== undefined) {
+                countCell.textContent = updatedCount;
+              }
+            }
+          });
+        });
+      });
+    }, 50);
+  }
+  
+  /**
+   * Open "Edit Collection People" sub-modal
+   * Shows checkboxes for all people in the system to assign to collection
+   * @param collectionId Collection ID
+   * @param onClose Optional callback when edit modal closes
+   */
+  window.editCollectionPeople = function(collectionId, collectionName, onClose) {
+    // Fetch people and current collection people
+    Promise.all([
+      ajax('heirgapr_get_people', {}),
+      ajax('heirgapr_get_collection_people', { collection_id: collectionId })
+    ])
+    .then(([peopleData, currentData]) => {
+      if (handleAjaxError(peopleData) || handleAjaxError(currentData)) return;
+      
+      const allPeople = peopleData.data?.people || [];
+      const currentPersonIds = (currentData.data?.person_ids || []).map(id => parseInt(id));
+      
+      _renderEditCollectionPeopleModal(collectionId, collectionName, allPeople, currentPersonIds, onClose);
+    })
+    .catch(err => {
+      showToast('Error loading people', 'error');
+    });
+  };
+  
+  function _renderEditCollectionPeopleModal(collectionId, collectionName, allPeople, currentPersonIds, onClose) {
+    const title = `Edit Collection People: ${collectionName}`;
+    
+    const body = `
+      <div class="heirgapr-edit-collection-people" style="max-height: 400px; overflow-y: auto;">
+        <p style="color: #666; margin-bottom: 12px; font-size: 13px;">Check the people you want to include in this collection:</p>
+        
+        ${allPeople.length === 0 ? `
+          <p style="color: #999; text-align: center; padding: 20px;">No people in system yet. Add some first.</p>
+        ` : `
+          <div class="heirgapr-people-checklist">
+            ${allPeople.map((person, idx) => {
+              const bgColor = idx % 2 === 0 ? '#fff' : '#fafafa';
+              return `
+              <label style="display: flex; align-items: center; padding: 8px 12px; background: ${bgColor}; border-bottom: 1px solid #eee; cursor: pointer;">
+                <input type="checkbox" class="heirgapr-person-checkbox" value="${person.id}" ${currentPersonIds.includes(parseInt(person.id)) ? 'checked' : ''} style="margin-right: 10px; cursor: pointer;">
+                <span style="flex: 1; font-size: 13px;">${escapeHtml(person.name)}</span>
+              </label>
+              `;
+            }).join('')}
+          </div>
+        `}
+      </div>
+    `;
+    
+    const modal = showModal(title, body, (displayError) => {
+      // Collect selected person IDs
+      const selectedPersonIds = Array.from(document.querySelectorAll('.heirgapr-person-checkbox:checked'))
+        .map(cb => parseInt(cb.value));
+      
+      // Save to backend
+      ajax('heirgapr_update_collection_people', {
+        collection_id: collectionId,
+        person_ids: selectedPersonIds
+      })
+      .then(data => {
+        if (handleAjaxError(data)) {
+          displayError(data.data?.message || 'Failed to save');
+          return false;
+        }
+        
+        showToast(heirgaprDashboard.i18n.saved || 'People saved successfully', 'success');
+        
+        // Call the onClose callback with updated count
+        if (typeof onClose === 'function') {
+          onClose(selectedPersonIds.length);
+        }
+        
+        return true; // Close modal
+      })
+      .catch(err => {
+        displayError('Error saving');
+        return false;
+      });
+    }, 'Save', 'Cancel', 'btn-primary');
+  }
   
   /**
    * Approve access request - with role selection
@@ -6594,69 +7068,107 @@
   // ========================================
   
   function initializeCollections() {
-    const collectionsList = document.getElementById('heirgapr-collections-list');
+    const ctaArea = document.getElementById('heirgapr-collections-cta-area');
     
-    if (!collectionsList) return;
+    if (!ctaArea) return;
     
-    // Load and display collections
+    // Hide Collections section entirely for restricted users
+    if (heirgaprDashboard.isUserRestricted) {
+      ctaArea.style.display = 'none';
+      return;
+    }
+    
+    // Load collections and manage CTA/list visibility
     window.loadCollections = function() {
       ajax('heirgapr_get_collections')
         .then(data => {
           if (data.success) {
-            renderCollections(data.data.collections);
+            const collections = data.data.collections || [];
+            if (collections.length === 0) {
+              renderCollectionsCTA();
+            } else {
+              renderCollectionsList(collections);
+            }
           } else {
-            collectionsList.innerHTML = '<p style="color:#ef4444;">Error loading collections</p>';
+            ctaArea.innerHTML = '<p style="color:#ef4444;">Error loading collections</p>';
           }
         })
         .catch(() => {
-          collectionsList.innerHTML = '<p style="color:#ef4444;">Network error</p>';
+          ctaArea.innerHTML = '<p style="color:#ef4444;">Network error</p>';
         });
     };
     
     // Initial load
     window.loadCollections();
     
-    // Event delegation for collection buttons
-    collectionsList.addEventListener('click', (e) => {
-      const btn = e.target.closest('button');
-      if (!btn) return;
-      if (btn.classList.contains('heirgapr-edit-collection-btn')) {
-        window.editCollection(btn.dataset.collectionId);
+    /**
+     * Render CTA for first collection
+     */
+    function renderCollectionsCTA() {
+      ctaArea.innerHTML = `
+        <div class="heirgapr-alert-box heirgapr-alert-info" style="margin-bottom: 24px;">
+          <div style="text-align: center; padding: 20px;">
+            <h3 style="margin-top: 0; color: #333;">📂 Organize with Collections</h3>
+            <p style="color: #666; margin: 12px 0;">Group your albums together for easier browsing and management. Restricted users can have access to specific collections.</p>
+            <button id="heirgapr-add-collection-cta-btn" class="btn btn-primary">Create Your First Collection</button>
+          </div>
+        </div>
+      `;
+      
+      const ctaBtn = document.getElementById('heirgapr-add-collection-cta-btn');
+      if (ctaBtn) {
+        ctaBtn.addEventListener('click', () => window.addCollection());
       }
-      if (btn.classList.contains('heirgapr-delete-collection-btn')) {
-        window.deleteCollection(btn.dataset.collectionId, btn.dataset.collectionName);
-      }
-    });
-    
-    // Add collection button
-    const addCollectionBtn = document.getElementById('heirgapr-add-collection-btn');
-    if (addCollectionBtn) {
-      addCollectionBtn.addEventListener('click', () => window.addCollection());
     }
     
     /**
-     * Render collections list
+     * Render collections list with header and add button
      */
-    function renderCollections(collections) {
-      if (!collections.length) {
-        collectionsList.innerHTML = '<p style="text-align:center;color:#999;">No collections yet</p>';
-        return;
+    function renderCollectionsList(collections) {
+      ctaArea.innerHTML = `
+        <div class="heirgapr-alert-box heirgapr-alert-info" style="margin-bottom: 24px;">
+          <div class="heirgapr-manage-header">
+            <h3 class="heirgapr-manage-column-title">📂 Collections <span class="heirgapr-manage-count">${collections.length}</span></h3>
+            <button id="heirgapr-add-collection-btn" class="btn btn-primary">+ Add Collection</button>
+          </div>
+          <p class="heirgapr-manage-desc">Organize albums into collections for easier management</p>
+          <div class="heirgapr-manage-list" id="heirgapr-collections-list">
+            ${collections.map(collection => `
+              <div class="heirgapr-list-item" data-collection-id="${collection.ID}">
+                <div class="heirgapr-list-item-info">
+                  <span class="heirgapr-list-item-name">${escapeHtml(collection.name)}</span>
+                  <small class="heirgapr-list-item-count">${collection.album_count} ${collection.album_count === 1 ? 'album' : 'albums'}</small>
+                </div>
+                <div class="heirgapr-list-item-actions">
+                  <button class="heirgapr-edit-collection-btn heirgapr-icon-btn" data-collection-id="${collection.ID}" data-collection-name="${collection.name}" title="Edit collection">✏️</button>
+                  <button class="heirgapr-delete-collection-btn heirgapr-icon-btn" data-collection-id="${collection.ID}" data-collection-name="${collection.name}" title="Delete collection">🗑️</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+      
+      // Event delegation for collection buttons
+      const collectionsList = document.getElementById('heirgapr-collections-list');
+      if (collectionsList) {
+        collectionsList.addEventListener('click', (e) => {
+          const btn = e.target.closest('button');
+          if (!btn) return;
+          if (btn.classList.contains('heirgapr-edit-collection-btn')) {
+            window.editCollection(btn.dataset.collectionId);
+          }
+          if (btn.classList.contains('heirgapr-delete-collection-btn')) {
+            window.deleteCollection(btn.dataset.collectionId, btn.dataset.collectionName);
+          }
+        });
       }
       
-      collectionsList.innerHTML = collections.map(collection => {
-        return `
-          <div class="heirgapr-list-item" data-collection-id="${collection.ID}">
-            <div class="heirgapr-list-item-info">
-              <span class="heirgapr-list-item-name">${collection.name}</span>
-              <small class="heirgapr-list-item-count">${collection.album_count} ${collection.album_count === 1 ? 'album' : 'albums'}</small>
-            </div>
-            <div class="heirgapr-list-item-actions">
-              <button class="heirgapr-edit-collection-btn heirgapr-icon-btn" data-collection-id="${collection.ID}" data-collection-name="${collection.name}">✏️</button>
-              <button class="heirgapr-delete-collection-btn heirgapr-icon-btn" data-collection-id="${collection.ID}" data-collection-name="${collection.name}">🗑️</button>
-            </div>
-          </div>
-        `;
-      }).join('');
+      // Add collection button
+      const addCollectionBtn = document.getElementById('heirgapr-add-collection-btn');
+      if (addCollectionBtn) {
+        addCollectionBtn.addEventListener('click', () => window.addCollection());
+      }
     }
   }
   
@@ -6678,10 +7190,14 @@
       ajax('heirgapr_get_collection', { collection_id: collectionId })
         .then(data => {
           if (handleAjaxError(data)) return;
+          if (!data.success || !data.data?.collection) {
+            throw new Error(data.data?.message || data.message || 'Invalid collection response');
+          }
           _renderCollectionForm(collectionId, data.data.collection);
         })
         .catch(err => {
-          showToast('Error loading collection details', {type: 'error'});
+          console.error('Error loading collection details:', err);
+          showToast('Error loading collection details', 'error');
         });
     } else {
       // Add mode
@@ -6693,17 +7209,31 @@
     }
   };
   
+  function _getCollectionPickerAlbums(data) {
+    if (handleAjaxError(data)) return null;
+    return getCollectionPickerAlbums(data);
+  }
+
+  function _showCollectionAlbumsError(err) {
+    console.error('Error loading collection albums:', err);
+    showToast('Error loading albums', 'error');
+  }
+
   function _renderCollectionForm(collectionId, collectionData) {
     const isEditMode = !!collectionId;
     const title = isEditMode ? `Edit Collection: ${collectionData.name}` : 'Add a Collection';
     const confirmBtnText = isEditMode ? 'Save' : 'Add Collection';
+    const albumIds = normalizePhpArray(collectionData.album_ids, 'collection album IDs');
+    if (!albumIds.every(id => Number.isSafeInteger(id) && id > 0)) {
+      throw new TypeError('Invalid collection album ID');
+    }
     
     // Build current albums list section (only show if editing and collection has albums)
-    const currentAlbumsSection = isEditMode && (collectionData.album_ids?.length || 0) > 0 ? `
+    const currentAlbumsSection = isEditMode && albumIds.length > 0 ? `
       <div class="heirgapr-current-albums-section">
         <label id="heirgapr-current-albums-toggle" class="heirgapr-current-albums-toggle">
           <span class="heirgapr-current-albums-icon">+</span>
-          <strong>Current Albums</strong> (${collectionData.album_ids.length})
+          <strong>Current Albums</strong> (${albumIds.length})
         </label>
         <div id="heirgapr-current-albums-list" class="heirgapr-current-albums-list">
           <p style="text-align: center; color: #999; font-size: 14px;">Loading albums...</p>
@@ -6736,8 +7266,19 @@
           <button type="button" id="heirgapr-manage-albums-btn" class="heirgapr-btn heirgapr-btn-secondary" style="width: auto;">Manage Albums</button>
         </div>
         
+        <!-- Add People to Collection (Add mode only) -->
+        ${!isEditMode ? `
+        <div class="heirgapr-edit-collection-form-section">
+          <label class="heirgapr-checkbox-label">
+            <input id="heirgapr-add-all-people" type="checkbox" checked />
+            <span>Add all existing people to new collection</span>
+          </label>
+          <small style="color: #999; display: block; margin-top: 6px;">If unchecked, you can assign people to this collection later in "Manage People"</small>
+        </div>
+        ` : ''}
+        
         <!-- Hidden field to store selected album IDs -->
-        <input type="hidden" id="heirgapr-collection-album-ids" value="${JSON.stringify(collectionData.album_ids || [])}" />
+        <input type="hidden" id="heirgapr-collection-album-ids" value="${JSON.stringify(albumIds)}" />
       </div>
     `;
     
@@ -6801,6 +7342,7 @@
           }
           if (data.success) {
             window.loadCollections();
+            dispatchDataChangeEvent('collectionUpdated');
             showToast(heirgaprDashboard.i18n.collectionUpdated, {type: 'success'});
             // Close the modal by removing the parent heirgapr-modal element
             const modal = document.querySelector('.heirgapr-modal');
@@ -6817,10 +7359,14 @@
         });
       } else {
         // Add mode
+        const addAllPeopleCheckbox = document.getElementById('heirgapr-add-all-people');
+        const addAllPeople = addAllPeopleCheckbox ? addAllPeopleCheckbox.checked : true;
+        
         ajax('heirgapr_add_collection', {
           name: newName,
           description: newDescription,
-          album_ids: albumIds
+          album_ids: albumIds,
+          add_all_people: addAllPeople ? '1' : '0'
         })
         .then(data => {
           if (handleAjaxError(data)) {
@@ -6829,6 +7375,7 @@
           }
           if (data.success) {
             window.loadCollections();
+            dispatchDataChangeEvent('collectionAdded');
             showToast(heirgaprDashboard.i18n.collectionCreated, {type: 'success'});
             // Close the modal by removing the parent heirgapr-modal element
             const modal = document.querySelector('.heirgapr-modal');
@@ -6865,9 +7412,9 @@
             // Load and display current albums
             ajax('heirgapr_get_albums_for_collection_picker', { collection_id: collectionId || 0 })
               .then(data => {
-                if (handleAjaxError(data)) return;
-                
-                const albums = data.data.albums || [];
+                const albums = _getCollectionPickerAlbums(data);
+                if (!albums) return;
+
                 const currentIds = JSON.parse(document.getElementById('heirgapr-collection-album-ids').value || '[]');
                 const currentAlbums = albums
                   .filter(album => currentIds.includes(album.id))
@@ -6877,14 +7424,15 @@
                   currentAlbumsList.innerHTML = '<p style="color: #999; font-size: 14px;">No albums in this collection</p>';
                 } else {
                   const albumsHtml = currentAlbums
-                    .map(album => `<li>${album.name}</li>`)
+                    .map(album => `<li>${escapeHtml(album.name)}</li>`)
                     .join('');
                   currentAlbumsList.innerHTML = `<ul>${albumsHtml}</ul>`;
                 }
                 
                 currentAlbumsList.style.display = 'block';
                 if (toggleIcon) toggleIcon.textContent = '−';
-              });
+              })
+              .catch(_showCollectionAlbumsError);
           } else {
             // Hide list
             currentAlbumsList.style.display = 'none';
@@ -6906,15 +7454,15 @@
               // Fetch current albums and create the section
               ajax('heirgapr_get_albums_for_collection_picker', { collection_id: collectionId || 0 })
                 .then(data => {
-                  if (handleAjaxError(data)) return;
-                  
-                  const albums = data.data.albums || [];
+                  const albums = _getCollectionPickerAlbums(data);
+                  if (!albums) return;
+
                   const currentAlbums = albums
                     .filter(album => selectedIds.includes(album.id))
                     .sort((a, b) => a.name.localeCompare(b.name));
                   
                   const albumsListHtml = currentAlbums
-                    .map(album => `<li>${album.name}</li>`)
+                    .map(album => `<li>${escapeHtml(album.name)}</li>`)
                     .join('');
                   
                   const newSection = `
@@ -6974,9 +7522,9 @@
                 // Fetch updated albums and refresh the list
                 ajax('heirgapr_get_albums_for_collection_picker', { collection_id: collectionId || 0 })
                   .then(data => {
-                    if (handleAjaxError(data)) return;
-                    
-                    const albums = data.data.albums || [];
+                    const albums = _getCollectionPickerAlbums(data);
+                    if (!albums) return;
+
                     const currentAlbums = albums
                       .filter(album => selectedIds.includes(album.id))
                       .sort((a, b) => a.name.localeCompare(b.name));
@@ -6985,11 +7533,12 @@
                       currentAlbumsList.innerHTML = '<p style="color: #999; font-size: 14px;">No albums in this collection</p>';
                     } else {
                       const albumsHtml = currentAlbums
-                        .map(album => `<li>${album.name}</li>`)
+                        .map(album => `<li>${escapeHtml(album.name)}</li>`)
                         .join('');
                       currentAlbumsList.innerHTML = `<ul>${albumsHtml}</ul>`;
                     }
-                  });
+                  })
+                  .catch(_showCollectionAlbumsError);
               }
             }
             
@@ -7006,19 +7555,15 @@
   function _showAlbumPickerModal(collectionId, callback) {
     ajax('heirgapr_get_albums_for_collection_picker', { collection_id: collectionId || 0 })
       .then(data => {
-        if (handleAjaxError(data)) {
-          showToast('Error loading albums', {type: 'error'});
-          return;
-        }
-        
-        const albums = data.data.albums || [];
+        const albums = _getCollectionPickerAlbums(data);
+        if (!albums) return;
         
         // Build checkboxes for each album
         const checkboxesHtml = albums.map(album => `
           <div style="margin-bottom: 12px; padding: 8px; background: #f5f5f5; border-radius: 4px;">
             <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px;">
               <input type="checkbox" class="heirgapr-album-picker-checkbox" data-album-id="${album.id}" ${album.in_collection ? 'checked' : ''} />
-              <span>${album.name}</span>
+              <span>${escapeHtml(album.name)}</span>
               <small style="color: #999; margin-left: auto;">${album.count || 0} images</small>
             </label>
           </div>
@@ -7027,7 +7572,7 @@
         const body = `
           <div class="heirgapr-album-picker">
             <p style="margin-bottom: 16px; color: #666; font-size: 14px;">Select the albums you want to include in this collection:</p>
-            <div style="max-height: 400px; overflow-y: auto;">
+            <div>
               ${checkboxesHtml || '<p style="text-align: center; color: #999;">No albums available</p>'}
             </div>
           </div>
@@ -7092,9 +7637,7 @@
           }
         }, 'Update', 'Cancel', 'btn-primary');
       })
-      .catch(err => {
-        showToast('Error loading albums', {type: 'error'});
-      });
+      .catch(_showCollectionAlbumsError);
   }
   
   /**
@@ -7113,6 +7656,11 @@
             }
             if (data.success) {
               window.loadCollections();
+              // Refresh user list to update blocked/restricted status after a small delay
+              if (typeof window.loadUsers === 'function') {
+                setTimeout(() => window.loadUsers(), 100);
+              }
+              dispatchDataChangeEvent('collectionDeleted');
               showToast('Collection deleted successfully', {type: 'success'});
               return true;
             } else {

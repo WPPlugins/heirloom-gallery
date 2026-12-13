@@ -1739,6 +1739,72 @@
   color: #4f46e5;
 }
 
+/* Manage Collection People Modal */
+.heirgapr-manage-collection-people-table {
+  max-height: 400px;
+  overflow-y: auto;
+}
+
+.heirgapr-manage-collection-people-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  line-height: 16px;
+}
+
+.heirgapr-manage-collection-people-table thead {
+  background: #f5f5f5;
+  border-bottom: 1px solid #ddd;
+  position: sticky;
+  top: 0;
+}
+
+.heirgapr-manage-collection-people-table th {
+  padding: 4px 10px;
+  text-align: left;
+  font-weight: 600;
+  color: #333;
+}
+
+.heirgapr-manage-collection-people-table th:nth-child(2),
+.heirgapr-manage-collection-people-table th:nth-child(3) {
+  text-align: center;
+}
+
+.heirgapr-manage-collection-people-table td {
+  padding: 4px 10px;
+  border-bottom: 1px solid #eee;
+  color: #666;
+}
+
+.heirgapr-manage-collection-people-table tbody tr:nth-child(even) {
+  background: #fafafa;
+}
+
+.heirgapr-manage-collection-people-table .heirgapr-people-count {
+  text-align: center;
+}
+
+.heirgapr-manage-collection-people-table .heirgapr-edit-collection-btn {
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  background: #0073aa;
+  color: white;
+  border: none;
+  border-radius: 3px;
+  font-weight: 500;
+  transition: background-color 0.2s ease;
+}
+
+.heirgapr-manage-collection-people-table .heirgapr-edit-collection-btn:hover {
+  background: #005a87;
+}
+
+.heirgapr-manage-collection-people-table .heirgapr-edit-collection-btn:active {
+  background: #004769;
+}
+
 .heirgapr-current-albums-icon {
   display: inline-block;
   width: 16px;

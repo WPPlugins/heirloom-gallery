@@ -97,10 +97,15 @@ class HEIRGAPR_Utils {
     }
 
     $valid_ids = [];
+    $user_id = get_current_user_id();
+    
     foreach ((array)$album_ids as $id) {
       $post = get_post($id);
       if ($post && $post->post_type === 'heirloom_album' && $post->post_status === 'publish') {
-        $valid_ids[] = (int)$id;
+        // Check if user can access this album (for restricted users)
+        if (HEIRGAPR_Auth::user_can_access_album($user_id, $id)) {
+          $valid_ids[] = (int)$id;
+        }
       }
     }
 

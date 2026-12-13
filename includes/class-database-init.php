@@ -16,7 +16,7 @@ class HEIRGAPR_Database_Init {
     /**
      * Current database version (bump on schema changes)
      */
-    const DB_VERSION = '2.0.0';
+    const DB_VERSION = '2.1.0';
     
     /**
      * Option key for storing database version
@@ -324,6 +324,48 @@ class HEIRGAPR_Database_Init {
                 CONSTRAINT fk_person_images_image 
                     FOREIGN KEY (image_id) REFERENCES {$wpdb->posts}(ID) ON DELETE CASCADE,
                 CONSTRAINT fk_person_images_person 
+                    FOREIGN KEY (person_id) REFERENCES {$wpdb->posts}(ID) ON DELETE CASCADE
+            ) $charset_collate;";
+            
+            dbDelta($sql);
+        }
+
+        // Collection-Album Relationships
+        $table_collection_albums = $wpdb->prefix . 'heirloom_collection_albums';
+        if ($wpdb->get_var("SHOW TABLES LIKE '$table_collection_albums'") !== $table_collection_albums) {
+            $sql = "CREATE TABLE $table_collection_albums (
+                id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                collection_id BIGINT(20) UNSIGNED NOT NULL,
+                album_id BIGINT(20) UNSIGNED NOT NULL,
+                
+                UNIQUE KEY unique_collection_album (collection_id, album_id),
+                KEY idx_collection_id (collection_id),
+                KEY idx_album_id (album_id),
+                
+                CONSTRAINT fk_collection_albums_collection 
+                    FOREIGN KEY (collection_id) REFERENCES {$wpdb->posts}(ID) ON DELETE CASCADE,
+                CONSTRAINT fk_collection_albums_album 
+                    FOREIGN KEY (album_id) REFERENCES {$wpdb->posts}(ID) ON DELETE CASCADE
+            ) $charset_collate;";
+            
+            dbDelta($sql);
+        }
+
+        // Create collection_people junction table (restricts which people are visible in each collection)
+        $table_collection_people = $wpdb->prefix . 'heirloom_collection_people';
+        if ($wpdb->get_var("SHOW TABLES LIKE '$table_collection_people'") !== $table_collection_people) {
+            $sql = "CREATE TABLE $table_collection_people (
+                id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                collection_id BIGINT(20) UNSIGNED NOT NULL,
+                person_id BIGINT(20) UNSIGNED NOT NULL,
+                
+                UNIQUE KEY unique_collection_person (collection_id, person_id),
+                KEY idx_collection_id (collection_id),
+                KEY idx_person_id (person_id),
+                
+                CONSTRAINT fk_collection_people_collection 
+                    FOREIGN KEY (collection_id) REFERENCES {$wpdb->posts}(ID) ON DELETE CASCADE,
+                CONSTRAINT fk_collection_people_person 
                     FOREIGN KEY (person_id) REFERENCES {$wpdb->posts}(ID) ON DELETE CASCADE
             ) $charset_collate;";
             

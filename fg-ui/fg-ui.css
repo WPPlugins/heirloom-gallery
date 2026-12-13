@@ -1196,6 +1196,106 @@ a.btn-outline-primary {
 }
 
 /* =======================
+   Heirgapr Modal Dialog
+   ======================= */
+/* Main modal container - full screen overlay */
+.heirgapr-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: none !important;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  opacity: 0;
+}
+
+/* Show modal when active */
+.heirgapr-modal.show {
+  display: flex !important;
+  pointer-events: auto;
+  opacity: 1 !important;
+}
+
+/* Dark backdrop behind modal */
+.heirgapr-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(0, 0, 0, 0.5);
+  z-index: 9999;
+  pointer-events: none;
+  display: none;
+}
+
+/* Show backdrop when parent modal is active */
+.heirgapr-modal.show .heirgapr-modal-backdrop {
+  display: block;
+}
+
+/* Modal content box - centered in viewport */
+.heirgapr-modal-content {
+  position: relative;
+  z-index: 10000;
+  pointer-events: auto;
+  background-color: white;
+  border-radius: 0.5rem;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+  max-width: 90%;
+  width: 450px;
+  max-height: 90vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Modal header */
+.heirgapr-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1.5rem;
+  border-bottom: 1px solid #e0e0e0;
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: #333;
+}
+
+/* Modal body */
+.heirgapr-modal-body {
+  padding: 1.5rem;
+  flex: 1;
+  overflow-y: auto;
+  color: #666;
+}
+
+/* Modal footer */
+.heirgapr-modal-footer {
+  display: flex;
+  gap: 0.75rem;
+  padding: 1.5rem;
+  border-top: 1px solid #e0e0e0;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.heirgapr-modal-footer button {
+  margin: 0;
+}
+
+/* Modal card - content wrapper with higher z-index */
+.heirgapr-modal-card {
+  position: relative;
+  z-index: 10000;
+  pointer-events: auto;
+  display: none;
+}
+
+/* Show modal card when parent modal is active */
+.heirgapr-modal.show .heirgapr-modal-card {
+  display: block;
+}
+
+/* =======================
    Login Prompt
    ======================= */
 .login-prompt-container {

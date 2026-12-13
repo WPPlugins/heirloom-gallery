@@ -3,7 +3,7 @@
  * Plugin Name: Heirloom Gallery – Private Media Archive
  * Plugin URI: https://wpheirloom.com/gallery/
  * Description: A self-hosted photo archive for preserving and organizing images with intelligent date detection, custom metadata, tagging, and albums. Share with granular access control—your data, your server, your rules.
- * Version: 1.0.0
+ * Version: 1.2.0
  * Author: Adam Sisco
  * Author URI: https://adamsisco.com/
  * License: GPL v2 or later

@@ -629,7 +629,63 @@ class HEIRGAPR_Files {
       wp_send_json_error(['message' => __('No file uploaded', 'heirloom-gallery')]);
     }
 
-    // Safely access the file array - sanitize individual fields
+    // Extract destination collection and album from POST
+    $collection_id = isset($_POST['collection_id']) ? intval($_POST['collection_id']) : 0;
+    $album_id = isset($_POST['album_id']) ? intval($_POST['album_id']) : 0;
+    
+    HEIRGAPR_Logger::log('[heirgapr Upload] Destination - Collection: ' . $collection_id . ', Album: ' . $album_id);
+    
+    // Check if user is restricted
+    $current_user_id = get_current_user_id();
+    $is_user_restricted = HEIRGAPR_Auth::is_user_restricted($current_user_id);
+    
+    // Validate destination parameters
+    if ($is_user_restricted) {
+      // Restricted users MUST specify both collection and album
+      if (!$collection_id || !$album_id) {
+        HEIRGAPR_Logger::log('[heirgapr Upload] Restricted user missing destination: collection_id=' . $collection_id . ', album_id=' . $album_id);
+        wp_send_json_error(['message' => __('Invalid upload destination', 'heirloom-gallery')]);
+      }
+    } else {
+      // Unrestricted users can upload to unorganized (both 0) OR to a collection/album
+      // But if they specify one, both must be valid
+      if (($collection_id && !$album_id) || (!$collection_id && $album_id)) {
+        HEIRGAPR_Logger::log('[heirgapr Upload] Invalid destination: collection_id=' . $collection_id . ', album_id=' . $album_id);
+        wp_send_json_error(['message' => __('Invalid upload destination', 'heirloom-gallery')]);
+      }
+    }
+    
+    // Validate user can access this collection (only if collection specified)
+    if ($collection_id) {
+      if (!HEIRGAPR_Auth::user_can_access_collection($current_user_id, $collection_id)) {
+        HEIRGAPR_Logger::log('[heirgapr Upload] User ' . $current_user_id . ' cannot access collection ' . $collection_id);
+        wp_send_json_error(['message' => __('You do not have access to upload to this collection', 'heirloom-gallery')], 403);
+      }
+    }
+    
+    // Verify the album belongs to the collection (only if album specified)
+    if ($album_id) {
+      $album = get_post($album_id);
+      if (!$album || $album->post_type !== 'heirloom_album') {
+        HEIRGAPR_Logger::log('[heirgapr Upload] Album ' . $album_id . ' not found or invalid');
+        wp_send_json_error(['message' => __('Invalid album', 'heirloom-gallery')]);
+      }
+      
+      // Verify album belongs to collection using junction table
+      global $wpdb;
+      $junction_table = $wpdb->prefix . 'heirloom_collection_albums';
+      $album_belongs_to_collection = $wpdb->get_var($wpdb->prepare(
+        "SELECT COUNT(*) FROM $junction_table WHERE collection_id = %d AND album_id = %d",
+        $collection_id,
+        $album_id
+      ));
+      
+      if (!$album_belongs_to_collection) {
+        HEIRGAPR_Logger::log('[heirgapr Upload] Album ' . $album_id . ' does not belong to collection ' . $collection_id);
+        wp_send_json_error(['message' => __('Album does not belong to the selected collection', 'heirloom-gallery')]);
+      }
+    }
+    
     $file_name = isset($_FILES['file']['name']) ? sanitize_file_name($_FILES['file']['name']) : '';
     $file_size = isset($_FILES['file']['size']) ? intval($_FILES['file']['size']) : 0;
     $file_error = isset($_FILES['file']['error']) ? intval($_FILES['file']['error']) : 0;
@@ -646,17 +702,11 @@ class HEIRGAPR_Files {
     }
 
     // Validate file type
-    $allowed_types = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
-    $heic_types = ['image/heic', 'image/heif'];
+    $allowed_types = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/heic', 'image/heif'];
     $file_ext = strtolower(pathinfo($file_name, PATHINFO_EXTENSION));
     
-    // Check for HEIC/HEIF files and provide specific guidance
-    if ((in_array($file_type, $heic_types) || in_array($file_ext, ['heic', 'heif']))) {
-      wp_send_json_error(['message' => __('HEIC/HEIF files are not supported. Please convert your photos to JPG, PNG, WebP, or GIF using a free online tool or your device\'s built-in conversion features before uploading.', 'heirloom-gallery')]);
-    }
-    
-    if (!in_array($file_type, $allowed_types) && !in_array($file_ext, ['jpg', 'jpeg', 'png', 'gif', 'webp'])) {
-      wp_send_json_error(['message' => __('Invalid file type. Supported formats: JPG, PNG, WebP, GIF.', 'heirloom-gallery')]);
+    if (!in_array($file_type, $allowed_types) && !in_array($file_ext, ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif'])) {
+      wp_send_json_error(['message' => __('Invalid file type. Supported formats: JPG, PNG, WebP, GIF, HEIC.', 'heirloom-gallery')]);
     }
 
     // Validate file size (configurable, default: server limit)
@@ -724,6 +774,16 @@ class HEIRGAPR_Files {
     
     // Update modified info (records who uploaded the image)
     HEIRGAPR_Core::update_modified_info($result);
+    
+    // Tag image to the selected album and auto-sync to collection uploads albums (only if album specified)
+    if ($album_id) {
+      HEIRGAPR_Logger::log('[heirgapr Upload] Tagging image ' . $result . ' to album ' . $album_id);
+      $tag_result = HEIRGAPR_Database::tag_image_to_album_and_collections($result, $album_id);
+      if (!$tag_result) {
+        HEIRGAPR_Logger::log('[heirgapr Upload] Failed to tag image to album');
+        wp_send_json_error(['message' => __('File uploaded but failed to assign to album', 'heirloom-gallery')]);
+      }
+    }
     
     // Verify attachment was actually created and has metadata
     $meta_o = get_post_meta($result, HEIRGAPR_Core::META_O, true);
@@ -824,12 +884,11 @@ class HEIRGAPR_Files {
       return new WP_Error('hash_failed', 'Cannot compute file hash');
     }
 
-    if (self::hash_exists($sha1)) {
-      HEIRGAPR_Logger::log('[heirgapr Upload] Duplicate detected');
-      wp_delete_file($src);
-      return new WP_Error('duplicate', 'Duplicate (already in gallery)');
-    }
-    HEIRGAPR_Logger::log('[heirgapr Upload] No duplicate, creating post...');
+    // Note: Duplicate checking removed to avoid privacy leaks when users see "duplicate found"
+    // This prevents revealing to restricted users that an image exists in a collection they can't access
+    // Users can upload the same image multiple times across different collections
+    
+    HEIRGAPR_Logger::log('[heirgapr Upload] Creating post...');
 
     // Create gallery image post
     // Note: post_title is kept empty - users set display title via heirgapr_title postmeta if desired

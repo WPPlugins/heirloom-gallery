@@ -159,7 +159,7 @@ class HEIRGAPR_Gallery {
             ?>
             <div id="heirgapr-field-caption-status" class="heirgapr-field">
               <label><?php echo esc_html($field_config['label']); ?></label>
-              <div id="heirgapr-cap" class="heirgapr-field-static-inline"></div>
+              <div id="heirgapr-cap-display" class="heirgapr-field-static-inline"></div>
             </div>
             <?php
             break;
@@ -420,6 +420,9 @@ class HEIRGAPR_Gallery {
 
     // Check for capability - stored as string '1', not integer 1
     $can_edit = isset($capabilities['can_edit_photo_metadata']) && $capabilities['can_edit_photo_metadata'] === '1';
+    
+    heirloom_debug_log('[is_edit_mode] User ' . $user_id . ', can_edit_photo_metadata=' . ($capabilities['can_edit_photo_metadata'] ?? 'NOT SET') . ', result=' . ($can_edit ? 'TRUE' : 'FALSE'));
+    
     return $can_edit;
   }
 
@@ -1009,6 +1012,10 @@ class HEIRGAPR_Gallery {
       $user_caps = get_user_meta($user_id, HEIRGAPR_Core::META_USER_CAPABILITIES, true);
       if (is_array($user_caps)) {
         $capabilities = $user_caps;
+      } else {
+        // If custom capabilities meta doesn't exist, fall back to role defaults
+        $user_role = HEIRGAPR_Auth::get_user_role($user_id);
+        $capabilities = HEIRGAPR_Core::ROLE_CAPABILITY_DEFAULTS[$user_role] ?? [];
       }
     }
     
@@ -1124,34 +1131,107 @@ class HEIRGAPR_Gallery {
           break;
         case 'albums':
           // NOW USING CPT + JUNCTION TABLE - get album names from junction table
+          // For restricted users: only show albums in their allowed collections (hidden preserve model)
           global $wpdb;
           $junction_table = $wpdb->prefix . 'heirloom_album_images';
-          $album_names = $wpdb->get_col($wpdb->prepare(
-            "SELECT p.post_title 
-             FROM $junction_table jt
-             INNER JOIN {$wpdb->posts} p ON jt.album_id = p.ID
-             WHERE jt.image_id = %d
-             AND p.post_type = 'heirloom_album'
-             AND p.post_status = 'publish'
-             ORDER BY jt.created_at DESC",
-            $post_id
-          ));
+          $postmeta_table = $wpdb->prefix . 'postmeta';
+          $user_id = get_current_user_id();
+          $is_restricted = HEIRGAPR_Auth::is_user_restricted($user_id);
+          
+          if ($is_restricted) {
+            // Restricted user: only show albums in their allowed collections
+            $user_collections = HEIRGAPR_Auth::get_user_restrictions($user_id);
+            
+            if (!empty($user_collections)) {
+              $collection_ids_sql = implode(',', array_map('intval', $user_collections));
+              $collection_albums_table = $wpdb->prefix . 'heirloom_collection_albums';
+              
+              // Get albums for this image that are also in the user's collections
+              // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $collection_ids_sql is properly escaped above
+              $album_names = $wpdb->get_col($wpdb->prepare(
+                "SELECT DISTINCT p.post_title 
+                 FROM $junction_table jt
+                 INNER JOIN {$wpdb->posts} p ON jt.album_id = p.ID
+                 LEFT JOIN $postmeta_table pm ON p.ID = pm.post_id 
+                   AND pm.meta_key = %s
+                 INNER JOIN $collection_albums_table ca ON p.ID = ca.album_id
+                 WHERE jt.image_id = %d
+                 AND p.post_type = 'heirloom_album'
+                 AND p.post_status = 'publish'
+                 AND (pm.meta_value IS NULL OR pm.meta_value != '1')
+                 AND ca.collection_id IN ($collection_ids_sql)
+                 ORDER BY jt.created_at DESC",
+                HEIRGAPR_Core::META_ALBUM_IS_UNORGANIZED,
+                $post_id
+              ));
+            } else {
+              $album_names = [];
+            }
+          } else {
+            // Unrestricted user: show all albums
+            $album_names = $wpdb->get_col($wpdb->prepare(
+              "SELECT p.post_title 
+               FROM $junction_table jt
+               INNER JOIN {$wpdb->posts} p ON jt.album_id = p.ID
+               LEFT JOIN $postmeta_table pm ON p.ID = pm.post_id 
+                 AND pm.meta_key = %s
+               WHERE jt.image_id = %d
+               AND p.post_type = 'heirloom_album'
+               AND p.post_status = 'publish'
+               AND (pm.meta_value IS NULL OR pm.meta_value != '1')
+               ORDER BY jt.created_at DESC",
+              HEIRGAPR_Core::META_ALBUM_IS_UNORGANIZED,
+              $post_id
+            ));
+          }
           $values[$field_key] = $album_names ?: [];
           break;
         case 'people':
           // NOW USING CPT + JUNCTION TABLE - get people names from junction table
+          // For restricted users: only show people in their allowed collections (hidden preserve model)
           global $wpdb;
           $junction_table = $wpdb->prefix . 'heirloom_person_images';
-          $people_names = $wpdb->get_col($wpdb->prepare(
-            "SELECT p.post_title 
-             FROM $junction_table jt
-             INNER JOIN {$wpdb->posts} p ON jt.person_id = p.ID
-             WHERE jt.image_id = %d
-             AND p.post_type = 'heirloom_person'
-             AND p.post_status = 'publish'
-             ORDER BY jt.created_at DESC",
-            $post_id
-          ));
+          $user_id = get_current_user_id();
+          $is_restricted = HEIRGAPR_Auth::is_user_restricted($user_id);
+          
+          if ($is_restricted) {
+            // Restricted user: only show people in their allowed collections
+            $user_collections = HEIRGAPR_Auth::get_user_restrictions($user_id);
+            
+            if (!empty($user_collections)) {
+              $collection_ids_sql = implode(',', array_map('intval', $user_collections));
+              $collection_people_table = $wpdb->prefix . 'heirloom_collection_people';
+              
+              // Get people for this image that are also in the user's collections
+              // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $collection_ids_sql is properly escaped above
+              $people_names = $wpdb->get_col($wpdb->prepare(
+                "SELECT DISTINCT p.post_title 
+                 FROM $junction_table jt
+                 INNER JOIN {$wpdb->posts} p ON jt.person_id = p.ID
+                 INNER JOIN $collection_people_table cp ON p.ID = cp.person_id
+                 WHERE jt.image_id = %d
+                 AND p.post_type = 'heirloom_person'
+                 AND p.post_status = 'publish'
+                 AND cp.collection_id IN ($collection_ids_sql)
+                 ORDER BY jt.created_at DESC",
+                $post_id
+              ));
+            } else {
+              $people_names = [];
+            }
+          } else {
+            // Unrestricted user: show all people
+            $people_names = $wpdb->get_col($wpdb->prepare(
+              "SELECT p.post_title 
+               FROM $junction_table jt
+               INNER JOIN {$wpdb->posts} p ON jt.person_id = p.ID
+               WHERE jt.image_id = %d
+               AND p.post_type = 'heirloom_person'
+               AND p.post_status = 'publish'
+               ORDER BY jt.created_at DESC",
+              $post_id
+            ));
+          }
           $values[$field_key] = $people_names ?: [];
           break;
       }
@@ -1318,6 +1398,7 @@ class HEIRGAPR_Gallery {
       'albums' => $field_visibility['albums'] ?? true,
       'people' => $field_visibility['people'] ?? true,
       'location' => $field_visibility['location'] ?? true,
+      'caption' => $field_visibility['caption'] ?? true,
     ];
     
     // Build inline script
@@ -1372,6 +1453,9 @@ class HEIRGAPR_Gallery {
     $is_pro = false; // Kept for backwards compatibility with frontend JS
     $max_albums = 999999;
     $max_people = 999999;
+    
+    // Get field visibility settings for filter rendering
+    $field_visibility = get_option('heirloom_standard_fields_visibility', []);
     
     // Initialize shared image ID for auto-open marker
     $shared_image_id = null;
@@ -1615,7 +1699,7 @@ class HEIRGAPR_Gallery {
         <div class="heirgapr-toolbar-title"><?php esc_html_e('Refine Results', 'heirloom-gallery'); ?></div>
         
         <div class="heirgapr-toolbar">
-          <!-- Filter Row: Year, Album, People, Location -->
+          <!-- Filter Row: Year, Collection, Album, People, Location, Caption -->
             <div id="heirgapr-filter-year" class="heirgapr-filter">
               <label><?php esc_html_e('Year', 'heirloom-gallery'); ?></label>
               <select id="heirgapr-year">
@@ -1624,20 +1708,43 @@ class HEIRGAPR_Gallery {
               </select>
             </div>
 
+            <?php 
+              $collection_count = (int) wp_count_posts('heirloom_collection')->publish;
+              if ($collection_count > 0): 
+            ?>
+            <div id="heirgapr-filter-collection" class="heirgapr-filter">
+              <label><?php esc_html_e('Collection', 'heirloom-gallery'); ?></label>
+              <select id="heirgapr-collection"><option value="all"><?php esc_html_e('All', 'heirloom-gallery'); ?></option></select>
+            </div>
+            <?php endif; ?>
+
+            <?php if ($field_visibility['albums'] ?? true): ?>
             <div id="heirgapr-filter-album" class="heirgapr-filter">
               <label><?php esc_html_e('Album', 'heirloom-gallery'); ?></label>
               <select id="heirgapr-album"><option value="all"><?php esc_html_e('All', 'heirloom-gallery'); ?></option></select>
             </div>
+            <?php endif; ?>
 
+            <?php if ($field_visibility['people'] ?? true): ?>
             <div id="heirgapr-filter-people" class="heirgapr-filter">
               <label><?php esc_html_e('People', 'heirloom-gallery'); ?></label>
               <select id="heirgapr-person"><option value="all"><?php esc_html_e('All', 'heirloom-gallery'); ?></option></select>
             </div>
+            <?php endif; ?>
 
+            <?php if ($field_visibility['location'] ?? true): ?>
             <div id="heirgapr-filter-location" class="heirgapr-filter">
               <label><?php esc_html_e('Location contains', 'heirloom-gallery'); ?></label>
               <input id="heirgapr-loc" type="text" placeholder="<?php esc_attr_e('e.g. Toronto', 'heirloom-gallery'); ?>" />
             </div>
+            <?php endif; ?>
+
+            <?php if ($field_visibility['caption'] ?? true): ?>
+            <div id="heirgapr-filter-caption" class="heirgapr-filter">
+              <label><?php esc_html_e('Caption contains', 'heirloom-gallery'); ?></label>
+              <input id="heirgapr-caption-filter" type="text" placeholder="<?php esc_attr_e('e.g. Family trip', 'heirloom-gallery'); ?>" />
+            </div>
+            <?php endif; ?>
         </div>
 
         <!-- Filter Breadcrumbs -->
@@ -1699,6 +1806,7 @@ class HEIRGAPR_Gallery {
                 <img id="heirgapr-modal-img" alt="" />
               </div>
               <form id="heirgapr-modal-meta" class="heirgapr-modal-meta">
+                <div id="heirgapr-modal-meta-loader" class="heirgapr-modal-meta-loader"></div>
 <!-- Field Sections: Populated by JavaScript from heirgapr_get_modal_data endpoint -->
                 <div id="heirgapr-section-above" class="heirgapr-section-above"></div>
                 <div id="heirgapr-section-standard" class="heirgapr-section-standard"></div>
